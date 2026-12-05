@@ -55,3 +55,20 @@ export interface AdminUser {
 }
 export interface AdminUserList { users: AdminUser[] }
 export interface InviteAdminResult { user: AdminUser; emailSent: boolean }
+
+const categorySlugSchema = z.string().trim().toLowerCase().max(100).regex(/^[a-z0-9]+(-[a-z0-9]+)*$/);
+const categoryNameSchema = z.string().trim().min(1).max(100);
+export const createCategorySchema = z.object({
+  name: categoryNameSchema,
+  // Slug kosong dianggap tidak diisi; server membuatnya dari nama.
+  slug: z.preprocess(value => value === '' ? undefined : value, categorySlugSchema.optional()),
+}).strict();
+export const updateCategorySchema = z.object({
+  name: categoryNameSchema.optional(),
+  slug: categorySlugSchema.optional(),
+}).strict().refine(value => value.name !== undefined || value.slug !== undefined, { message: 'Minimal satu field harus diisi.' });
+export const categoryParamsSchema = z.object({ id: z.uuid() });
+export type CreateCategoryInput = z.infer<typeof createCategorySchema>;
+export type UpdateCategoryInput = z.infer<typeof updateCategorySchema>;
+export interface AdminCategory { id: string; name: string; slug: string; productCount: number; createdAt: string }
+export interface AdminCategoryList { categories: AdminCategory[] }

@@ -13,6 +13,7 @@ import { poolDatabase, type Database } from './database.js';
 import { supabaseAuthGateway, type AuthGateway } from './auth-gateway.js';
 import { HttpError } from './errors.js';
 import { registerAdminRoutes } from './admin-users.js';
+import { registerCategoryRoutes } from './admin-categories.js';
 
 export async function buildApp(config: Config, options: { database?: Database; auth?: AuthGateway; logger?: boolean; factory?: typeof Fastify } = {}) {
   const app = (options.factory ?? Fastify)({
@@ -94,5 +95,6 @@ export async function buildApp(config: Config, options: { database?: Database; a
   });
 
   registerAdminRoutes(app, { database, auth, inviteRedirectUrl: config.ADMIN_INVITE_REDIRECT_URL });
+  registerCategoryRoutes(app, { database, auth });
   return app;
 }

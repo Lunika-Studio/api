@@ -1,4 +1,5 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance } from 'fastify';
+import { createAdminGuard } from './admin-auth.js';
 import { adminUserParamsSchema, inviteAdminSchema, type AdminIdentity, type AdminRole, type AdminUser, type AdminUserList, type InviteAdminResult } from './contracts/index.js';
 import { AuthGatewayError, type AuthGateway } from './auth-gateway.js';
 import type { Database, Queryable } from './database.js';
@@ -24,19 +25,7 @@ async function findAdminUser(db: Queryable, id: string) {
 }
 
 export function registerAdminRoutes(app: FastifyInstance, deps: { database?: Database; auth?: AuthGateway; inviteRedirectUrl?: string }) {
-  const { database, auth } = deps;
-
-  async function requireAdmin(request: FastifyRequest, role?: 'owner'): Promise<AdminIdentity & { database: Database; auth: AuthGateway }> {
-    const token = request.headers.authorization?.match(/^Bearer ([^\s]+)$/)?.[1];
-    if (!token) throw new HttpError(401, 'UNAUTHORIZED', 'Silakan masuk sebagai admin.');
-    if (!auth || !database) throw new HttpError(503, 'AUTH_UNAVAILABLE', 'Login admin belum tersedia.');
-    const user = await auth.verifyToken(token);
-    if (!user) throw new HttpError(401, 'UNAUTHORIZED', 'Sesi sudah berakhir. Silakan masuk lagi.');
-    const { rows } = await database.query<{ role: AdminRole }>('select role from public.admin_users where user_id = $1', [user.id]);
-    if (!rows[0]) throw new HttpError(403, 'FORBIDDEN', 'Akun ini tidak memiliki akses admin.');
-    if (role === 'owner' && rows[0].role !== 'owner') throw new HttpError(403, 'OWNER_ONLY', 'Hanya owner yang bisa mengelola admin.');
-    return { id: user.id, email: user.email, role: rows[0].role, database, auth };
-  }
+  const requireAdmin = createAdminGuard(deps);
 
   app.get('/v1/admin/me', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request): Promise<AdminIdentity> => {
     const { id, email, role } = await requireAdmin(request);
