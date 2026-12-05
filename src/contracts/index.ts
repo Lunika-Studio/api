@@ -37,4 +37,21 @@ export interface CatalogResponse {
   hasMore: boolean;
 }
 export interface ApiError { error: { code: string; message: string }; requestId: string }
-export interface AdminIdentity { id: string; email: string | null }
+export const adminRoles = ['owner', 'admin'] as const;
+export type AdminRole = (typeof adminRoles)[number];
+export interface AdminIdentity { id: string; email: string | null; role: AdminRole }
+
+export const inviteAdminSchema = z.object({ email: z.string().trim().toLowerCase().max(254).pipe(z.email()) }).strict();
+export type InviteAdminInput = z.infer<typeof inviteAdminSchema>;
+export const adminUserParamsSchema = z.object({ id: z.uuid() });
+export interface AdminUser {
+  id: string;
+  email: string | null;
+  role: AdminRole;
+  /** invited: belum membuka link undangan dan belum mengatur password. */
+  status: 'active' | 'invited';
+  createdAt: string;
+  lastSignInAt: string | null;
+}
+export interface AdminUserList { users: AdminUser[] }
+export interface InviteAdminResult { user: AdminUser; emailSent: boolean }

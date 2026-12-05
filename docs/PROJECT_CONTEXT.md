@@ -1,8 +1,8 @@
-# Lulika Studio
+# Lunika Studio
 
 ## Approved product scope
 
-Lulika Studio sells physical 3D-printed products, original designs, toys, and collectibles. The brand name is inspired by Aluna and Alika. Intended domain: lulikastudio.com.
+Lunika Studio sells physical 3D-printed products, original designs, toys, and collectibles. The brand name is inspired by Aluna and Alika. Intended domain: lunikastudio.com.
 
 Build a mobile-first commerce app, centered on desktop with a maximum store width of 700px. Use Indonesian customer copy and IDR. Product detail supports GLB previews with rotation, zoom, and variants. Load the viewer on demand; catalog cards use static images.
 
@@ -15,7 +15,7 @@ Admin features: authenticated product/category/variant management, photo and GLB
 - store/: Next.js Pages Router (`.page.tsx`, Bareksa itsukushima structure), React, TypeScript, Tailwind CSS 4, shadcn/ui; port 3000.
 - dashboard/: React, Vite, TypeScript, Tailwind CSS 4, shadcn/ui; port 5173. Renamed from admin/ at the user's request.
 - api/: Fastify, TypeScript; port 4000. Shared business API for both frontends.
-- Each folder has its own Git repository, package.json, package-lock.json, tsconfig, environment examples, and Vercel project. Parent lulika/ contains only store/, dashboard/, and api/.
+- Each folder has its own Git repository, package.json, package-lock.json, tsconfig, environment examples, and Vercel project. Parent lunika/ contains only store/, dashboard/, and api/.
 - API runtime contracts live in api/src/contracts/. Each frontend keeps its own HTTP response types. No parent or sibling build-time dependencies.
 - All three apps deploy independently to Vercel. Each repository uses Root Directory `.`. API/server functions use Singapore near Supabase.
 - Supabase PostgreSQL, Auth for admins, Storage for product media and receipts.

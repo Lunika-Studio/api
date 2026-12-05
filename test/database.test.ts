@@ -12,6 +12,9 @@ before(async () => {
     create table storage.buckets (id text primary key, name text not null, public boolean not null, file_size_limit bigint, allowed_mime_types text[]);
   `);
   await db.exec(await readFile(new URL('../supabase/migrations/202612050001_initial.sql', import.meta.url), 'utf8'));
+  await db.query("insert into auth.users (id) values ('00000000-0000-4000-8000-000000000001'), ('00000000-0000-4000-8000-000000000002')");
+  await db.query("insert into public.admin_users (user_id) values ('00000000-0000-4000-8000-000000000001')");
+  await db.exec(await readFile(new URL('../supabase/migrations/202612050002_admin_roles.sql', import.meta.url), 'utf8'));
 });
 after(async () => { await db.close(); });
 
@@ -75,4 +78,11 @@ test('order line snapshots survive catalog deletion', async () => {
 test('public product assets refuse original manufacturing files', async () => {
   const { rows } = await db.query<{ id: string }>("select id from public.products where slug = 'test-fixture'");
   await assert.rejects(db.query("insert into public.product_assets (product_id, kind, storage_path) values ($1, 'model', 'private-design.stl')", [rows[0].id]), /check constraint/);
+});
+
+test('admins added before roles existed become owners; new admins default to admin', async () => {
+  await db.query("insert into public.admin_users (user_id) values ('00000000-0000-4000-8000-000000000002')");
+  const { rows } = await db.query<{ user_id: string; role: string }>('select user_id, role from public.admin_users order by user_id');
+  assert.deepEqual(rows.map(row => row.role), ['owner', 'admin']);
+  await assert.rejects(db.query("update public.admin_users set role = 'superadmin'"), /check constraint/);
 });

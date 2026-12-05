@@ -5,16 +5,16 @@ import rateLimit from '@fastify/rate-limit';
 import pg from 'pg';
 import { attachDatabasePool } from '@vercel/functions';
 import { createClient } from '@supabase/supabase-js';
-import { catalogQuerySchema, type AdminIdentity, type CatalogProduct, type CatalogResponse, type Category } from './contracts/index.js';
+import { catalogQuerySchema, type CatalogProduct, type CatalogResponse, type Category } from './contracts/index.js';
 import { ZodError } from 'zod';
 import type { Config } from './config.js';
 
-type Database = Pick<pg.Pool, 'query'>;
-class HttpError extends Error {
-  constructor(public statusCode: number, public code: string, message: string) { super(message); }
-}
+import { poolDatabase, type Database } from './database.js';
+import { supabaseAuthGateway, type AuthGateway } from './auth-gateway.js';
+import { HttpError } from './errors.js';
+import { registerAdminRoutes } from './admin-users.js';
 
-export async function buildApp(config: Config, options: { database?: Database; logger?: boolean; factory?: typeof Fastify } = {}) {
+export async function buildApp(config: Config, options: { database?: Database; auth?: AuthGateway; logger?: boolean; factory?: typeof Fastify } = {}) {
   const app = (options.factory ?? Fastify)({
     logger: options.logger === false ? false : {
       level: 'info',
@@ -24,10 +24,11 @@ export async function buildApp(config: Config, options: { database?: Database; l
     logController: new LogController({ disableRequestLogging: true }),
   });
   const ownedPool = !options.database && config.DATABASE_URL ? new pg.Pool({ connectionString: config.DATABASE_URL, max: 5, connectionTimeoutMillis: 5000, statement_timeout: 10000 }) : undefined;
-  const database = options.database ?? ownedPool;
+  const database = options.database ?? (ownedPool && poolDatabase(ownedPool));
   if (ownedPool && process.env.VERCEL) attachDatabasePool(ownedPool);
   const supabase = config.SUPABASE_URL && config.SUPABASE_SECRET_KEY
     ? createClient(config.SUPABASE_URL, config.SUPABASE_SECRET_KEY, { auth: { persistSession: false, autoRefreshToken: false } }) : null;
+  const auth = options.auth ?? (supabase ? supabaseAuthGateway(supabase) : undefined);
 
   await app.register(cors, { origin: config.CORS_ORIGINS.split(',').map(origin => origin.trim()).filter(Boolean), allowedHeaders: ['Content-Type', 'Authorization', 'X-Order-Token', 'Idempotency-Key'] });
   await app.register(helmet);
@@ -45,9 +46,9 @@ export async function buildApp(config: Config, options: { database?: Database; l
   });
   app.setNotFoundHandler((request, reply) => reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'Halaman tidak ditemukan.' }, requestId: request.id }));
 
-  app.get('/health', async () => ({ status: 'ok', service: 'lulika-api' }));
+  app.get('/health', async () => ({ status: 'ok', service: 'lunika-api' }));
   app.get('/ready', async (_request, reply) => {
-    if (!database || !supabase) return reply.code(503).send({ status: 'not_ready', reason: 'Supabase configuration is incomplete' });
+    if (!database || !auth) return reply.code(503).send({ status: 'not_ready', reason: 'Supabase configuration is incomplete' });
     try {
       await database.query('select 1 from public.shop_settings limit 1');
       return { status: 'ready' };
@@ -92,15 +93,6 @@ export async function buildApp(config: Config, options: { database?: Database; l
     };
   });
 
-  app.get('/v1/admin/me', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request): Promise<AdminIdentity> => {
-    const token = request.headers.authorization?.match(/^Bearer ([^\s]+)$/)?.[1];
-    if (!token) throw new HttpError(401, 'UNAUTHORIZED', 'Silakan masuk sebagai admin.');
-    if (!supabase || !database) throw new HttpError(503, 'AUTH_UNAVAILABLE', 'Login admin belum tersedia.');
-    const { data, error } = await supabase.auth.getUser(token);
-    if (error || !data.user) throw new HttpError(401, 'UNAUTHORIZED', 'Sesi sudah berakhir. Silakan masuk lagi.');
-    const admin = await database.query('select user_id from public.admin_users where user_id = $1', [data.user.id]);
-    if (!admin.rows.length) throw new HttpError(403, 'FORBIDDEN', 'Akun ini tidak memiliki akses admin.');
-    return { id: data.user.id, email: data.user.email ?? null };
-  });
+  registerAdminRoutes(app, { database, auth, inviteRedirectUrl: config.ADMIN_INVITE_REDIRECT_URL });
   return app;
 }

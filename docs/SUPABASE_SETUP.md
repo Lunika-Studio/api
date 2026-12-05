@@ -2,7 +2,7 @@
 
 ## Confirmed project
 
-Lulika Store exists under Lulika, Free plan, Singapore. Its dashboard was Healthy when inspected on 5 December 2026.
+Lunika Store exists under Lunika, Free plan, Singapore. Its dashboard was Healthy when inspected on 5 December 2026.
 
 Project reference: `gdrlmajikahbmtsxgrnu`.
 

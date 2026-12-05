@@ -9,6 +9,7 @@ const schema = z.object({
   DATABASE_URL: optionalValue,
   SUPABASE_URL: z.preprocess(value => value === '' ? undefined : value, z.url().optional()),
   SUPABASE_SECRET_KEY: optionalValue,
+  ADMIN_INVITE_REDIRECT_URL: z.preprocess(value => value === '' ? undefined : value, z.url().optional()),
 });
 export type Config = z.infer<typeof schema>;
 export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
