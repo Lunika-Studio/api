@@ -112,3 +112,80 @@ export interface Filament { id: string; name: string; colorHex: string; material
 export interface FilamentList { filaments: Filament[] }
 export interface AdminFilament extends Filament { active: boolean; createdAt: string }
 export interface AdminFilamentList { filaments: AdminFilament[] }
+
+const productNameSchema = z.string().trim().min(1).max(150);
+const productPriceSchema = z.number().int().min(1).max(100000000);
+const productFields = {
+  categoryId: z.uuid().nullable(),
+  seoTitle: z.string().trim().max(150),
+  description: z.string().trim().max(5000),
+  material: z.string().trim().max(100),
+  dimensions: z.string().trim().max(100),
+  productionDays: z.number().int().min(0).max(365),
+  price: productPriceSchema.nullable(),
+  weightGram: z.number().int().min(1).max(100000).nullable(),
+  trackStock: z.boolean(),
+  hasCustomization: z.boolean(),
+  customization: customizationSchema.nullable(),
+  active: z.boolean(),
+  featured: z.boolean(),
+};
+export const createProductSchema = z.object({
+  name: productNameSchema,
+  // Slug kosong dianggap tidak diisi; server membuatnya dari nama.
+  slug: z.preprocess(value => value === '' ? undefined : value, categorySlugSchema.optional()),
+  categoryId: productFields.categoryId.default(null),
+  seoTitle: productFields.seoTitle.default(''),
+  description: productFields.description.default(''),
+  material: productFields.material.default(''),
+  dimensions: productFields.dimensions.default(''),
+  productionDays: productFields.productionDays.default(3),
+  price: productFields.price.default(null),
+  weightGram: productFields.weightGram.default(null),
+  trackStock: productFields.trackStock.default(false),
+  hasCustomization: productFields.hasCustomization.default(false),
+  customization: productFields.customization.default(null),
+  active: productFields.active.default(false),
+  featured: productFields.featured.default(false),
+}).strict();
+export const updateProductSchema = z.object({
+  name: productNameSchema.optional(),
+  slug: categorySlugSchema.optional(),
+  ...Object.fromEntries(Object.entries(productFields).map(([key, schema]) => [key, schema.optional()])) as { [K in keyof typeof productFields]: z.ZodOptional<(typeof productFields)[K]> },
+}).strict().refine(value => Object.values(value).some(field => field !== undefined), { message: 'Minimal satu field harus diisi.' });
+export const productParamsSchema = z.object({ id: z.uuid() });
+export type CreateProductInput = z.infer<typeof createProductSchema>;
+export type UpdateProductInput = z.infer<typeof updateProductSchema>;
+export interface AdminProductPhoto { id: string; url: string; alt: string; sortOrder: number }
+export interface AdminProduct {
+  id: string;
+  name: string;
+  slug: string;
+  categoryId: string | null;
+  categoryName: string | null;
+  seoTitle: string;
+  description: string;
+  material: string;
+  dimensions: string;
+  productionDays: number;
+  price: number | null;
+  weightGram: number | null;
+  trackStock: boolean;
+  hasCustomization: boolean;
+  customization: ProductCustomization | null;
+  active: boolean;
+  featured: boolean;
+  photos: AdminProductPhoto[];
+  createdAt: string;
+  updatedAt: string;
+}
+export interface AdminProductList { products: AdminProduct[] }
+
+export const productPhotoTypes = { 'image/webp': 'webp', 'image/png': 'png', 'image/jpeg': 'jpg' } as const;
+export const MAX_PRODUCT_PHOTOS = 10;
+export const uploadUrlSchema = z.object({ contentType: z.enum(['image/webp', 'image/png', 'image/jpeg']) }).strict();
+export const registerPhotoSchema = z.object({ path: z.string().max(200), alt: z.string().trim().max(200).default('') }).strict();
+export const updatePhotoSchema = z.object({ alt: z.string().trim().max(200) }).strict();
+export const reorderPhotosSchema = z.object({ photoIds: z.array(z.uuid()).min(1).max(MAX_PRODUCT_PHOTOS) }).strict();
+export const photoParamsSchema = z.object({ id: z.uuid(), photoId: z.uuid() });
+export interface PhotoUploadTarget { path: string; token: string }

@@ -40,3 +40,8 @@ Product/category/variant management, media uploads, shop settings UI, product de
 - Added CLAUDE.md, AGENTS.md, `.claude/` (rules, skills, agents, commands, templates, memory, launch.json) and `.agents/skills` to store and dashboard, adapted to Lunika's stack (Tailwind 4 + shadcn/ui, Supabase auth, Lunika API). api got CLAUDE.md plus commit/merge-request skills.
 - dashboard `src/types/api.ts` renamed to `api.d.ts`. Removed stale App Router `.next` cache in store.
 - Store and dashboard typecheck/build and API typecheck/12 tests pass. Admin login is still unverified: Supabase keys and `admin_users` row are not set locally.
+
+## Produk dan foto (admin)
+
+- Admin: `GET/POST /v1/admin/products`, `GET/PATCH/DELETE /v1/admin/products/:id`; foto: `POST .../photos/upload-url` (token unggah Storage), `POST .../photos` (daftarkan file terunggah), `PATCH .../photos/:photoId` (alt), `PUT .../photos/order`, `DELETE .../photos/:photoId`. Maksimal 10 foto per produk; path foto hanya yang dibuat API untuk produk itu. Menghapus produk/foto juga menghapus file di Storage (gagal hapus file tidak menggagalkan permintaan).
+- Local: typecheck dan 66 tes lulus dengan Storage tiruan. NOT VERIFIED terhadap Supabase Storage sungguhan (upload bertanda tangan, `exists`, `remove`).
