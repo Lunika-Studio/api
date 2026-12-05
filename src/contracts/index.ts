@@ -72,3 +72,43 @@ export type CreateCategoryInput = z.infer<typeof createCategorySchema>;
 export type UpdateCategoryInput = z.infer<typeof updateCategorySchema>;
 export interface AdminCategory { id: string; name: string; slug: string; productCount: number; createdAt: string }
 export interface AdminCategoryList { categories: AdminCategory[] }
+
+export const productSlugParamsSchema = z.object({ slug: z.string().trim().toLowerCase().max(100).regex(/^[a-z0-9]+(-[a-z0-9]+)*$/) });
+/** Konfigurasi kustomisasi yang disimpan di products.customization. */
+export const customizationSchema = z.object({ pricePerExtraCharacter: z.number().int().min(0).max(100000000) }).strict();
+export type ProductCustomization = z.infer<typeof customizationSchema>;
+export interface ProductPhoto { src: string; alt: string }
+export interface ProductDetail {
+  slug: string;
+  name: string;
+  /** Kosong bila belum diisi; klien memakai `name`. */
+  seoTitle: string;
+  description: string;
+  material: string;
+  dimensions: string;
+  productionDays: number;
+  /** Harga dasar rupiah (bilangan bulat). Estimasi saja; harga final dihitung ulang server saat checkout. */
+  price: number;
+  hasCustomization: boolean;
+  customization: ProductCustomization | null;
+  availability: CatalogProduct['availability'];
+  photos: ProductPhoto[];
+}
+
+export const filamentMaterials = ['PLA', 'PLA+', 'PETG', 'ABS', 'TPU'] as const;
+const filamentNameSchema = z.string().trim().min(1).max(60);
+const filamentHexSchema = z.string().trim().toLowerCase().regex(/^#[0-9a-f]{6}$/);
+const filamentMaterialSchema = z.enum(filamentMaterials);
+export const createFilamentSchema = z.object({
+  name: filamentNameSchema, colorHex: filamentHexSchema, material: filamentMaterialSchema, active: z.boolean().default(true),
+}).strict();
+export const updateFilamentSchema = z.object({
+  name: filamentNameSchema.optional(), colorHex: filamentHexSchema.optional(), material: filamentMaterialSchema.optional(), active: z.boolean().optional(),
+}).strict().refine(value => Object.values(value).some(field => field !== undefined), { message: 'Minimal satu field harus diisi.' });
+export const filamentParamsSchema = z.object({ id: z.uuid() });
+export type CreateFilamentInput = z.infer<typeof createFilamentSchema>;
+export type UpdateFilamentInput = z.infer<typeof updateFilamentSchema>;
+export interface Filament { id: string; name: string; colorHex: string; material: string }
+export interface FilamentList { filaments: Filament[] }
+export interface AdminFilament extends Filament { active: boolean; createdAt: string }
+export interface AdminFilamentList { filaments: AdminFilament[] }

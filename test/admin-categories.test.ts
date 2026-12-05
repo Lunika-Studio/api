@@ -42,7 +42,7 @@ before(async () => {
     create schema storage;
     create table storage.buckets (id text primary key, name text not null, public boolean not null, file_size_limit bigint, allowed_mime_types text[]);
   `);
-  for (const name of ['202612050001_initial.sql', '202612050002_admin_roles.sql']) {
+  for (const name of ['202612050001_initial.sql', '202612050002_admin_roles.sql', '202612060001_product_fields.sql', '202612060002_filaments.sql']) {
     await pglite.exec(await readFile(new URL(`../supabase/migrations/${name}`, import.meta.url), 'utf8'));
   }
   app = await buildApp(config, { logger: false, database, auth });

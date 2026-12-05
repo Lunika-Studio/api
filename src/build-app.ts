@@ -14,6 +14,8 @@ import { supabaseAuthGateway, type AuthGateway } from './auth-gateway.js';
 import { HttpError } from './errors.js';
 import { registerAdminRoutes } from './admin-users.js';
 import { registerCategoryRoutes } from './admin-categories.js';
+import { registerFilamentRoutes } from './filaments.js';
+import { availabilitySql, publicProductUrl, registerProductRoutes } from './products.js';
 
 export async function buildApp(config: Config, options: { database?: Database; auth?: AuthGateway; logger?: boolean; factory?: typeof Fastify } = {}) {
   const app = (options.factory ?? Fastify)({
@@ -64,21 +66,17 @@ export async function buildApp(config: Config, options: { database?: Database; a
     const pageSize = 20;
     const result = await database.query<{
       id: string; name: string; slug: string; description: string; material: string;
-      production_days: number; price_from: number; image_path: string | null; availability: CatalogProduct['availability'];
+      production_days: number; price: number; image_path: string | null; availability: CatalogProduct['availability'];
     }>(`
       select p.id, p.name, p.slug, p.description, p.material, p.production_days,
-        v.price_from, a.storage_path as image_path,
-        case when v.in_stock then 'in_stock' when v.made_to_order then 'made_to_order' else 'sold_out' end as availability
+        p.price, a.storage_path as image_path,
+        ${availabilitySql} as availability
       from public.products p
-      join lateral (
-        select min(price) as price_from, bool_or(stock > 0) as in_stock, bool_or(made_to_order) as made_to_order
-        from public.product_variants where product_id = p.id and active
-      ) v on v.price_from is not null
       left join lateral (
         select storage_path from public.product_assets where product_id = p.id and kind = 'image'
         order by sort_order, created_at, id limit 1
       ) a on true
-      where p.active and ($1 = '' or strpos(lower(p.name), lower($1)) > 0)
+      where p.active and p.price is not null and ($1 = '' or strpos(lower(p.name), lower($1)) > 0)
         and ($2::uuid is null or p.category_id = $2)
       order by p.featured desc, p.created_at desc, p.id
       limit $3 offset $4
@@ -87,8 +85,8 @@ export async function buildApp(config: Config, options: { database?: Database; a
     return {
       products: result.rows.slice(0, pageSize).map(row => ({
         id: row.id, name: row.name, slug: row.slug, description: row.description, material: row.material,
-        productionDays: row.production_days, priceFrom: row.price_from, availability: row.availability,
-        imageUrl: row.image_path ? `${config.SUPABASE_URL}/storage/v1/object/public/products/${row.image_path.split('/').map(encodeURIComponent).join('/')}` : null,
+        productionDays: row.production_days, priceFrom: row.price, availability: row.availability,
+        imageUrl: row.image_path ? publicProductUrl(config.SUPABASE_URL, row.image_path) : null,
       })),
       categories: categories.rows, page: query.page, hasMore: result.rows.length > pageSize,
     };
@@ -96,5 +94,7 @@ export async function buildApp(config: Config, options: { database?: Database; a
 
   registerAdminRoutes(app, { database, auth, inviteRedirectUrl: config.ADMIN_INVITE_REDIRECT_URL });
   registerCategoryRoutes(app, { database, auth });
+  registerFilamentRoutes(app, { database, auth });
+  registerProductRoutes(app, { database, supabaseUrl: config.SUPABASE_URL });
   return app;
 }
