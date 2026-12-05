@@ -1,0 +1,32 @@
+{
+  "name": "@lulika/api",
+  "version": "0.1.0",
+  "private": true,
+  "engines": { "node": "24.x" },
+  "type": "module",
+  "scripts": {
+    "dev": "node --import tsx --watch --env-file-if-exists=.env src/server.ts",
+    "build": "tsc --noEmit",
+    "start": "node --import tsx --env-file-if-exists=.env src/server.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test test/*.test.ts",
+    "db:migrate": "node --import tsx --env-file-if-exists=.env scripts/migrate.ts"
+  },
+  "dependencies": {
+    "@fastify/cors": "^11.0.0",
+    "@fastify/helmet": "^13.0.0",
+    "@fastify/rate-limit": "^10.0.0",
+    "@supabase/supabase-js": "^2.0.0",
+    "@vercel/functions": "^3.0.0",
+    "fastify": "^5.12.8",
+    "pg": "^8.16.0",
+    "zod": "^4.1.0",
+    "tsx": "^4.20.0"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.3.14",
+    "@types/pg": "^8.15.0",
+    "typescript": "^5.9.3",
+    "@types/node": "^24.0.0"
+  }
+}
