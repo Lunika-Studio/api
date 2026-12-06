@@ -70,3 +70,14 @@ Product/category/variant management, media uploads, shop settings UI, product de
 - Email (SMTP via nodemailer, `SMTP_*`, `MAIL_FROM`; `STORE_URL`, `DASHBOARD_URL`, `EMAIL_LOGO_URL`): HTML bermerek dengan kartu barang dan teks cadangan, semua teks pembeli di-escape, penerima BCC, tanpa token akses. Snapshot desain divalidasi dari byte awal (maks 150 KB) dan disimpan di bucket publik `order-previews`.
 - Local: typecheck, build, dan 123 tes lulus (gateway, captcha, mailer, dan storage tiruan; PGlite). `npm audit --omit=dev`: 0 kerentanan. Alur nyata terhadap Supabase dan SMTP Hostinger: PASS untuk pesanan, unggah bukti, snapshot, dan email masuk ke inbox admin dan pembeli.
 - NOT VERIFIED: kunci advisory lock di Postgres asli di bawah beban serempak (PGlite memproses transaksi berurutan), kunci Turnstile asli, kemampuan email lolos spam (SPF/DKIM/DMARC), dan pengaturan Supabase live (signup, RLS, kebijakan bucket). Lihat `SECURITY_REVIEW.md` dan `SECURITY_CHECKLIST.md` di folder induk.
+
+## Pembaruan konteks verifikasi — 2026-12-06
+
+Catatan NOT VERIFIED sebelumnya untuk Turnstile asli, kesamaan proxy secret, Supabase live, dan DNS telah ditindaklanjuti (lihat `../../SECURITY_CHECKLIST.md` dari folder dokumen ini). Pemilik mengonfirmasi Turnstile dev; proxy secret cocok; signup publik dimatikan, password minimum 10, RLS 15/15, bucket bukti privat, Redirect URLs tanpa wildcard; SPF/DKIM tersedia, DMARC masih p=none. Uji beban advisory lock di Postgres asli, pengaturan Production, retensi, dan kelolosan spam penuh tetap belum selesai. 123 tes adalah hasil verifikasi terakhir Claude, bukan uji ulang saat pembaruan docs.
+
+## Ringkasan beranda admin — 2026-12-06 (lokal, belum commit/push)
+
+- `GET /v1/admin/dashboard?days=7|30` memakai guard admin, satu snapshot query untuk tanggal WIB, nol pada hari tanpa transaksi, jumlah pesanan periode, pendapatan barang terkonfirmasi berdasarkan paid_at, antrean lintas periode dan lima pesanan terakhir. Tidak mengembalikan token, alamat, email atau bukti bayar. Tidak memutasi status expired.
+- Pendapatan tidak menyertakan ongkir/kode unik dan tidak menghitung pesanan cancelled; antrean awaiting_payment mengabaikan batas bayar yang sudah lewat. Endpoint tidak memerlukan migrasi baru.
+- PASS: typecheck, build, 126 tes API. Tiga tes baru mencakup 401/403/period invalid, toko kosong 7/30 hari, batas awal periode WIB, zero fill, revenue vs ongkir/kode unik, pembatalan, antrean sepanjang waktu dan expired tanpa mutasi. PGlite/gateway tiruan, bukan uji beban production.
+- PASS Chrome: admin asli membaca data dev melalui API lokal untuk beranda; tidak membuat atau mengubah pesanan dalam pemeriksaan ini. Endpoint belum tersedia di deployment sampai perubahan API didorong atas permintaan pemilik.

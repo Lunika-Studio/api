@@ -386,3 +386,53 @@ test('snapshots must be image data URLs of limited size',async()=>{
     assert.equal((await create(withPreview(bad)).response).statusCode,400,bad.slice(0,40));
   }
 });
+
+test('dashboard overview requires verified admin membership and restricts periods', async () => {
+  assert.equal((await app.inject({ url: '/v1/admin/dashboard' })).statusCode, 401);
+  assert.equal((await app.inject({ url: '/v1/admin/dashboard', headers: { authorization: 'Bearer invalid' } })).statusCode, 401);
+  await pg.query('delete from public.admin_users where user_id = $1', [adminId]);
+  try {
+    assert.equal((await app.inject({ url: '/v1/admin/dashboard', headers: { authorization: 'Bearer admin' } })).statusCode, 403);
+  } finally {
+    await pg.query("insert into public.admin_users(user_id,role) values ($1,'owner')", [adminId]);
+  }
+  assert.equal((await app.inject({ url: '/v1/admin/dashboard?days=8', headers: { authorization: 'Bearer admin' } })).statusCode, 400);
+});
+test('dashboard zero-fills WIB days and handles an empty store', async () => {
+  for (const days of [7, 30]) {
+    const response = await app.inject({ url: `/v1/admin/dashboard?days=${days}`, headers: { authorization: 'Bearer admin' } });
+    assert.equal(response.statusCode, 200, response.body);
+    const data = response.json();
+    assert.equal(data.daily.length, days);
+    assert.deepEqual(data.summary, { orders: 0, revenue: 0, paidOrders: 0 });
+    assert.deepEqual(data.recentOrders, []);
+    assert.ok(data.daily.every((day: { orders: number; revenue: number }) => day.orders === 0 && day.revenue === 0));
+    const { rows } = await pg.query<{ day: string }>("select to_char(now() at time zone 'Asia/Jakarta', 'YYYY-MM-DD') as day");
+    assert.equal(data.daily.at(-1).date, rows[0].day);
+  }
+});
+test('dashboard separates confirmed merchandise revenue, all-time queue and expired payments', async () => {
+  const first = create();
+  const { order } = (await first.response).json();
+  assert.equal((await transition(order.number, { status: 'in_production' })).statusCode, 200);
+  await pg.query("update public.orders set created_at = ((now() at time zone 'Asia/Jakarta')::date - 7)::timestamp at time zone 'Asia/Jakarta' where order_number = $1", [order.number]);
+  const second = create();
+  const pending = (await second.response).json().order;
+  await pg.query("update public.orders set expires_at = now() - interval '1 second' where order_number = $1", [pending.number]);
+  const overview = await app.inject({ url: '/v1/admin/dashboard?days=7', headers: { authorization: 'Bearer admin' } });
+  assert.equal(overview.statusCode, 200, overview.body);
+  const data = overview.json();
+  assert.deepEqual(data.summary, { orders: 1, revenue: order.subtotal, paidOrders: 1 });
+  assert.equal(data.queue.in_production, 1);
+  assert.equal(data.queue.awaiting_payment, 0);
+  assert.equal(data.daily.at(-1).revenue, order.subtotal);
+  assert.equal(data.recentOrders[0].status, 'expired');
+  assert.equal('email' in data.recentOrders[0], false);
+  const { rows } = await pg.query<{ status: string }>('select status from public.orders where order_number = $1', [pending.number]);
+  assert.equal(rows[0].status, 'awaiting_payment');
+  await transition(order.number, { status: 'cancelled', note: 'Uji pembatalan' });
+  const cancelled = (await app.inject({ url: '/v1/admin/dashboard', headers: { authorization: 'Bearer admin' } })).json();
+  assert.equal(cancelled.summary.revenue, 0);
+  assert.equal(cancelled.summary.paidOrders, 0);
+  assert.equal(cancelled.queue.in_production, 0);
+});

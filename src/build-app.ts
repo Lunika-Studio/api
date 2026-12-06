@@ -12,6 +12,7 @@ import type { Config } from './config.js';
 import { poolDatabase, type Database } from './database.js';
 import { supabaseAuthGateway, type AuthGateway } from './auth-gateway.js';
 import { HttpError } from './errors.js';
+import { registerDashboardRoutes } from './admin-dashboard.js';
 import { registerAdminRoutes } from './admin-users.js';
 import { registerCategoryRoutes } from './admin-categories.js';
 import { registerAdminProductRoutes } from './admin-products.js';
@@ -107,6 +108,7 @@ export async function buildApp(config: Config, options: { database?: Database; a
   });
 
   registerAdminRoutes(app, { database, auth, inviteRedirectUrl: config.ADMIN_INVITE_REDIRECT_URL });
+  registerDashboardRoutes(app, { database, auth });
   registerCategoryRoutes(app, { database, auth });
   registerFilamentRoutes(app, { database, auth });
   registerAdminShippingRoutes(app, { database, auth });
