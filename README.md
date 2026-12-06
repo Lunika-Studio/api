@@ -1,8 +1,8 @@
-# Lulika API
+# Lunika API
 
 Standalone Fastify/TypeScript application with its own Git repository and Vercel project. Dependencies, migrations, tests, and docs live inside this folder.
 
-Git origin: https://github.com/Lulika-Studio/api.
+Git origin: https://github.com/Lunika-Studio/api.
 
 ```sh
 nvm use
@@ -38,7 +38,7 @@ Native Fastify deployment: https://vercel.com/docs/frameworks/backend/fastify.
 
 ## Database
 
-Project: Lulika Store, Lulika organization, Free plan, Singapore. See docs/SUPABASE_SETUP.md. Apply migrations explicitly with `npm run db:migrate`, using a session pooler DATABASE_URL with SSL. Do not run migrations during Vercel builds. The runner tracks checksums and locks the migration session.
+Project: Lunika Store, Lunika organization, Free plan, Singapore. See docs/SUPABASE_SETUP.md. Apply migrations explicitly with `npm run db:migrate`, using a session pooler DATABASE_URL with SSL. Do not run migrations during Vercel builds. The runner tracks checksums and locks the migration session.
 
 Tests use local PGlite Auth/Storage fixture schemas; live Supabase Auth/Storage and full commerce flows require separate validation.
 

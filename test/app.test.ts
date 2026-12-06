@@ -52,6 +52,20 @@ test('CORS does not allow an untrusted browser origin', async () => {
   } finally { await app.close(); }
 });
 
+test('CORS preflight allows the write methods the dashboard uses, only for trusted origins', async () => {
+  const app = await buildApp(readConfig({ NODE_ENV: 'test' }), { logger: false });
+  try {
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      const allowed = await app.inject({ method: 'OPTIONS', url: '/v1/admin/products/x', headers: { origin: 'http://localhost:5173', 'access-control-request-method': method, 'access-control-request-headers': 'authorization,content-type' } });
+      assert.equal(allowed.statusCode, 204, method);
+      assert.equal(allowed.headers['access-control-allow-origin'], 'http://localhost:5173', method);
+      assert.match(String(allowed.headers['access-control-allow-methods']), new RegExp(method), method);
+    }
+    const denied = await app.inject({ method: 'OPTIONS', url: '/v1/admin/products/x', headers: { origin: 'https://untrusted.example', 'access-control-request-method': 'DELETE' } });
+    assert.equal(denied.headers['access-control-allow-origin'], undefined);
+  } finally { await app.close(); }
+});
+
 test('production refuses missing service credentials without exposing values', () => {
   assert.throws(() => readConfig({ NODE_ENV: 'production' }), /Production requires/);
   assert.throws(() => readConfig({ PORT: 'not-a-number' }), /^Error: Invalid environment variables: PORT$/);

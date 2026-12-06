@@ -5,7 +5,7 @@ description: Branch naming and pull request template. Use when the user asks to 
 
 # Pull Request Skill
 
-Lulika repos are hosted on GitHub (`Lulika-Studio` org). Use the `gh` CLI.
+Lunika repos are hosted on GitHub (`Lunika-Studio` org). Use the `gh` CLI.
 
 ## Branch Naming
 

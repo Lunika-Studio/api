@@ -1,8 +1,8 @@
-# Lulika development conventions
+# Lunika development conventions
 
 Read docs/PROJECT_CONTEXT.md before changing scope.
 
-- Keep store (Next.js), dashboard (React/Vite), and api (Fastify) standalone projects, each with its own Git repository and Vercel project. Parent lulika/ holds only these folders.
+- Keep store (Next.js), dashboard (React/Vite), and api (Fastify) standalone projects, each with its own Git repository and Vercel project. Parent lunika/ holds only these folders.
 - Use TypeScript and Node 24. Canonical API contracts live in src/contracts; coordinate frontend HTTP types without filesystem dependencies.
 - Customer-facing copy is Indonesian; currency is integer IDR, never floating-point amounts.
 - Business mutations go through api. Never trust client prices, totals, roles, or payment status.
