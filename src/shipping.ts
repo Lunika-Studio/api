@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import {
   shippingDestinationQuerySchema, shippingRatesBodySchema,
-  type ShippingDestination, type ShippingDestinationList, type ShippingRate, type ShippingRateList,
+  type ShippingDestination, type ShippingDestinationList, type ShippingRate, type ShippingRateList, type ShippingRatesInput,
 } from './contracts/index.js';
 import type { Database } from './database.js';
 import { HttpError } from './errors.js';
@@ -65,8 +65,7 @@ export function registerShippingRoutes(app: FastifyInstance, deps: {
     return { destinations: result.payload };
   });
 
-  app.post('/v1/shipping/rates', rateLimit(20), async (request): Promise<ShippingRateList> => {
-    const input = shippingRatesBodySchema.parse(request.body);
+  async function quoteRates(input: ShippingRatesInput): Promise<ShippingRateList> {
     if (!deps.database || !deps.gateway || !deps.originId) throw unavailable();
     const { gateway, originId } = { gateway: deps.gateway, originId: deps.originId };
 
@@ -95,5 +94,7 @@ export function registerShippingRoutes(app: FastifyInstance, deps: {
       () => gateway.calculate({ originId, destinationId: input.destinationId, weightGram, couriers }));
     const rates = [...result.payload].sort((a, b) => a.price - b.price || a.courierName.localeCompare(b.courierName));
     return { rates, weightGram, updatedAt: result.fetchedAt.toISOString(), stale: result.stale };
-  });
+  }
+  app.post('/v1/shipping/rates', rateLimit(20), async request => quoteRates(shippingRatesBodySchema.parse(request.body)));
+  return { quoteRates };
 }

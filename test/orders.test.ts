@@ -1,0 +1,199 @@
+import { before, after, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile, readdir } from 'node:fs/promises';
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
+import { PGlite } from '@electric-sql/pglite';
+import { buildApp } from '../src/build-app.js';
+import { readConfig } from '../src/config.js';
+import type { Database } from '../src/database.js';
+import type { AuthGateway } from '../src/auth-gateway.js';
+import type { ShippingGateway } from '../src/shipping-gateway.js';
+import type { CreateOrderInput } from '../src/contracts/orders.js';
+
+const pg = new PGlite();
+const database: Database = { query: (sql, params) => pg.query(sql, params), transaction: work => pg.transaction(tx => work({ query: (sql, params) => tx.query(sql, params) })) };
+const adminId = randomUUID();
+const auth: AuthGateway = { async verifyToken(token) { return token === 'admin' ? {id: adminId, email: 'admin@example.test'} : null; }, async inviteByEmail() { throw new Error('unused'); }, async deleteUser() {} };
+const shipping: ShippingGateway = { async searchDestinations() { return []; }, async calculate() { return [{courierCode:'jne',courierName:'JNE',service:'REG',description:'Reguler',price:10000,etd:'1-2 day'}]; } };
+let app: Awaited<ReturnType<typeof buildApp>>;
+let filamentId: string;
+let variantId: string;
+let sequence = 0;
+const ip = () => `10.20.${Math.floor(++sequence / 250)}.${sequence % 250 + 1}`;
+const input = (): CreateOrderInput => ({
+  address: {name:'Local test',whatsapp:'081234567890',street:'Alamat uji lokal',destination:{id:501,label:'Gambir, Jakarta',province:'DKI Jakarta',city:'Jakarta',district:'Gambir',subdistrict:'Gambir',zipCode:'10110'}},
+  items:[{slug:'name-keychain',quantity:2,customization:{kind:'name',text:'Ab c',fontKey:'fredoka',bodyFilamentId:filamentId,fontFilamentId:filamentId}}],
+  shipping:{courierCode:'jne',service:'REG'},expectedTotal:26000,
+});
+const create = (body: unknown = input(), key = randomUUID(), token = randomBytes(32).toString('hex')) => ({token,key,response:app.inject({method:'POST',url:'/v1/orders',headers:{'x-order-token':token,'idempotency-key':key},payload:body as object,remoteAddress:ip()})});
+const read = (number: string, token: string) => app.inject({url:`/v1/orders/${number}`,headers:{'x-order-token':token},remoteAddress:ip()});
+const files = new Map<string, number>();
+const storage = {
+  async createUploadToken(path: string) { return `token-${path}`; },
+  async exists(path: string) { return files.has(path); },
+  async remove(paths: string[]) { for (const path of paths) files.delete(path); },
+  async size(path: string) { return files.get(path) ?? null; },
+  async createReadUrl(path: string) { return `https://signed.example/${path}`; },
+};
+const uploadTarget = (number: string, token: string, contentType = 'image/png') => app.inject({method:'POST',url:`/v1/orders/${number}/payment-proof/upload-url`,headers:{'x-order-token':token},payload:{contentType},remoteAddress:ip()});
+const submitWith = (number: string, token: string, path: unknown) => app.inject({method:'POST',url:`/v1/orders/${number}/payment-submission`,headers:{'x-order-token':token},payload:{path},remoteAddress:ip()});
+/** Alur penuh dari sisi pembeli: minta tempat, "unggah" file, lalu daftarkan sebagai bukti. */
+const submit = async (number: string, token: string, size = 1000) => {
+  const target = await uploadTarget(number, token);
+  if (target.statusCode !== 200) return target;
+  files.set(target.json().path, size);
+  return submitWith(number, token, target.json().path);
+};
+const transition = (number: string, body: object) => app.inject({method:'PATCH',url:`/v1/admin/orders/${number}/status`,headers:{authorization:'Bearer admin'},payload:body,remoteAddress:ip()});
+before(async () => {
+  await pg.exec('create role anon; create role authenticated; create role service_role bypassrls; create schema auth; create table auth.users(id uuid primary key, email text, email_confirmed_at timestamptz, last_sign_in_at timestamptz); create schema storage; create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);');
+  const dir = new URL('../supabase/migrations/', import.meta.url);
+  for (const file of (await readdir(dir)).filter(name=>name.endsWith('.sql')).sort()) await pg.exec(await readFile(new URL(file,dir),'utf8'));
+  await pg.query("insert into auth.users(id,email) values ($1,'admin@example.test')",[adminId]);
+  await pg.query("insert into public.admin_users(user_id,role) values ($1,'owner')",[adminId]);
+  app = await buildApp(readConfig({NODE_ENV:'test',SHIPPING_ORIGIN_ID:'17',SUPABASE_URL:'https://example.supabase.co'}), {database,auth,shipping,storage,logger:false});
+});
+after(async()=>{await app.close();await pg.close();});
+beforeEach(async()=>{
+  await pg.exec("truncate public.orders cascade; truncate public.products cascade; truncate public.shipping_cache; truncate public.order_daily_sequences; update public.shop_settings set checkout_enabled = true;");
+  await pg.query('insert into public.shipping_cache(key,payload) values ($1,$2::jsonb)', ['dest:gambir',JSON.stringify([input().address.destination])]);
+  const {rows:f} = await pg.query<{id:string}>('select id from public.filaments where active limit 1'); filamentId=f[0].id;
+  const {rows:p} = await pg.query<{id:string}>(`insert into public.products(name,slug,price,weight_gram,active,has_customization,customization) values ('Name','name-keychain',7000,100,true,true,'{"pricePerExtraCharacter":500}') returning id`);
+  const {rows:v} = await pg.query<{id:string}>("insert into public.product_variants(product_id,sku,stock) values ($1,'TEST',5) returning id",[p[0].id]);variantId=v[0].id;
+});
+test('checkout recalculates custom price and shipping, snapshots data, hashes token and adds two-digit unique amount',async()=>{
+  const c=create(); const response=await c.response; assert.equal(response.statusCode,201,response.body);
+  const {order}=response.json();assert.equal(order.subtotal,16000);assert.equal(order.shippingCost,10000);assert.ok(order.uniqueCode>=1&&order.uniqueCode<=99);assert.equal(order.total,26000+order.uniqueCode);
+  const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'2-digit',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
+  const dateCode=['year','month','day'].map(type=>day.find(part=>part.type===type)!.value).join('');
+  assert.match(order.number,new RegExp(`^LN[0-9]{2}${dateCode}001$`));
+  assert.equal(order.status,'awaiting_payment');assert.equal(order.items[0].customization.text,'Ab c');assert.equal(order.items[0].unitPrice,8000);assert.equal(order.items[0].options.length,3);
+  assert.ok(Math.abs(Date.parse(order.expiresAt)-Date.parse(order.createdAt)-3600000)<1000);
+  const {rows}=await pg.query<{token_hash:string}>('select token_hash from public.orders');assert.equal(rows[0].token_hash,createHash('sha256').update(c.token).digest('hex'));assert.ok(!response.body.includes(c.token));
+  assert.equal((await read(order.number,c.token)).statusCode,200);
+  const second=await create().response;assert.equal(second.statusCode,201,second.body);assert.notEqual(second.json().order.total,order.total);assert.ok(second.json().order.number.endsWith('002'));
+});
+test('creation retries return the same order and reject changed payload or token',async()=>{
+  const c=create();const first=await c.response;const second=await create(input(),c.key,c.token).response;assert.equal(second.json().order.number,first.json().order.number);
+  const changed=input();changed.address.name='Changed';assert.equal((await create(changed,c.key,c.token).response).statusCode,409);
+  assert.equal((await create(input(),c.key).response).statusCode,409);
+  assert.equal(Number((await pg.query<{count:string}>('select count(*) from public.orders')).rows[0].count),1);
+});
+test('unauthorized reads/submissions and client prices or invalid customization are refused',async()=>{
+  const c=create();const {order}= (await c.response).json();
+  assert.equal((await read(order.number,randomBytes(32).toString('hex'))).statusCode,404);
+  assert.equal((await submit(order.number,'bad-token')).statusCode,401);
+  assert.equal((await uploadTarget(order.number,randomBytes(32).toString('hex'))).statusCode,404);
+  assert.equal((await create({...input(),total:1}).response).statusCode,400);
+  const changed=input();changed.expectedTotal=1;assert.equal((await create(changed).response).statusCode,409);
+  const old=input();old.items[0].customization=null;assert.equal((await create(old).response).json().error.code,'CUSTOMIZATION_REQUIRED');
+  const inactive=input();if(inactive.items[0].customization?.kind==='name') inactive.items[0].customization.bodyFilamentId=randomUUID();assert.equal((await create(inactive).response).json().error.code,'FILAMENT_UNAVAILABLE');
+});
+test('declaring payment is idempotent and never marks paid, even beyond original expiry',async()=>{
+  const c=create();const {order}=(await c.response).json();
+  const submitted=await submit(order.number,c.token);assert.equal(submitted.json().order.status,'payment_verification');assert.equal(submitted.json().order.paidAt,null);
+  assert.equal((await submitWith(order.number,c.token,'repeat')).statusCode,200);
+  await pg.query("update public.orders set expires_at=now()-interval '1 hour'");
+  assert.equal((await read(order.number,c.token)).json().order.status,'payment_verification');
+  assert.equal(Number((await pg.query<{count:string}>("select count(*) from public.order_status_history where to_status='payment_verification'")).rows[0].count),1);
+});
+test('expired order restores reserved stock once and cannot declare payment',async()=>{
+  await pg.exec('update public.products set track_stock=true');const body=input();body.items[0].variantId=variantId;
+  const c=create(body);const r=await c.response;assert.equal(r.statusCode,201,r.body);const {order}=r.json();
+  assert.equal((await pg.query<{stock:number}>('select stock from public.product_variants')).rows[0].stock,3);
+  await pg.exec("update public.orders set expires_at=clock_timestamp()-interval '1 second'");
+  assert.equal((await read(order.number,c.token)).json().order.status,'expired');
+  assert.equal((await submit(order.number,c.token)).statusCode,409);
+  await read(order.number,c.token);assert.equal((await pg.query<{stock:number}>('select stock from public.product_variants')).rows[0].stock,5);
+});
+test('stock failures roll back the order, snapshots and history',async()=>{
+  await pg.exec('update public.products set track_stock=true');const body=input();body.items[0].variantId=variantId;body.items[0].quantity=6;body.expectedTotal=58000;
+  const r=await create(body).response;assert.equal(r.json().error.code,'OUT_OF_STOCK');
+  assert.equal(Number((await pg.query<{count:string}>('select count(*) from public.orders')).rows[0].count),0);
+  assert.equal((await pg.query<{stock:number}>('select stock from public.product_variants')).rows[0].stock,5);
+});
+test('only an admin can verify, then shipping requires tracking before completion',async()=>{
+  const c=create();const {order}=(await c.response).json();
+  assert.equal((await transition(order.number,{status:'shipped',trackingNumber:'X'})).statusCode,409);
+  await submit(order.number,c.token);
+  const forbidden=await app.inject({method:'PATCH',url:`/v1/admin/orders/${order.number}/status`,payload:{status:'in_production'},remoteAddress:ip()});assert.equal(forbidden.statusCode,401);
+  const approved=await transition(order.number,{status:'in_production'});assert.equal(approved.statusCode,200,approved.body);assert.ok(approved.json().order.paidAt);
+  assert.equal((await transition(order.number,{status:'completed'})).statusCode,409);
+  assert.equal((await transition(order.number,{status:'shipped'})).statusCode,422);
+  assert.equal((await transition(order.number,{status:'shipped',trackingNumber:'TEST-RESI'})).statusCode,200);
+  assert.equal((await transition(order.number,{status:'completed'})).json().order.status,'completed');
+});
+test('admin cancellation restores stock and requires a reason',async()=>{
+  await pg.exec('update public.products set track_stock=true');const body=input();body.items[0].variantId=variantId;
+  const c=create(body);const {order}=(await c.response).json();assert.equal((await transition(order.number,{status:'cancelled'})).statusCode,422);
+  assert.equal((await transition(order.number,{status:'cancelled',note:'Permintaan pembeli'})).json().order.status,'cancelled');
+  assert.equal((await pg.query<{stock:number}>('select stock from public.product_variants')).rows[0].stock,5);
+});
+test('all 99 active unique totals are reserved, expired ones free their slots',async()=>{
+  await pg.query(`insert into public.orders(order_number,token_hash,idempotency_key,request_hash,customer_name,whatsapp,shipping_address,status,subtotal,shipping_cost,payment_unique_code)
+    select 'LN-'||lpad(to_hex(code),12,'0'),lpad(to_hex(code),64,'0'),gen_random_uuid(),repeat('a',64),'Fixture','081234567890','Alamat fixture untuk test','awaiting_payment',16000,10000,code from generate_series(1,99) code`);
+  const full=await create().response;assert.equal(full.json().error.code,'PAYMENT_CODE_BUSY');
+  await pg.exec("update public.orders set expires_at=clock_timestamp()-interval '1 second'");
+  assert.equal((await create().response).statusCode,201);
+});
+
+test('daily sequence spans different products independently of the random two-digit code',async()=>{
+  const first=await create().response;assert.equal(first.statusCode,201,first.body);
+  await pg.exec("insert into public.products(name,slug,price,weight_gram,active) values ('Other','other',20000,100,true)");
+  const body=input();body.items=[{slug:'other',quantity:1,customization:null}];body.expectedTotal=30000;
+  const second=await create(body).response;assert.equal(second.statusCode,201,second.body);assert.ok(second.json().order.number.endsWith('002'));
+  assert.match(second.json().order.number,/^LN\d{11}$/);
+});
+test('destination labels come from provider cache and internal admin notes are not sent to guests',async()=>{
+  const body=input();body.address.destination.label='Tampered location';
+  const c=create(body);const response=await c.response;assert.equal(response.statusCode,201,response.body);const {order}=response.json();
+  assert.equal(order.destination.label,'Gambir, Jakarta');assert.ok(!order.shippingAddress.includes('Tampered'));
+  await submit(order.number,c.token);
+  const admin=await transition(order.number,{status:'in_production',note:'Internal review note'});
+  assert.ok(admin.json().order.history.some((h:{note:string})=>h.note==='Internal review note'));
+  assert.ok((await read(order.number,c.token)).json().order.history.every((h:{note:string})=>h.note===''));
+});
+test('simultaneous retries create one order and reserve one daily sequence number',async()=>{
+  const token=randomBytes(32).toString('hex');const key=randomUUID();
+  const responses=await Promise.all([create(input(),key,token).response,create(input(),key,token).response]);
+  assert.ok(responses.every(r=>r.statusCode===200||r.statusCode===201),responses.map(r=>r.body).join('\n'));
+  assert.equal(responses[0].json().order.number,responses[1].json().order.number);
+  assert.equal((await pg.query<{last_number:number}>('select last_number from public.order_daily_sequences')).rows[0].last_number,1);
+});
+
+test('payment proof needs a real uploaded file made for this order, within the size limit',async()=>{
+  const c=create();const {order}=(await c.response).json();
+  assert.equal((await submitWith(order.number,c.token,undefined)).statusCode,400);
+  const target=(await uploadTarget(order.number,c.token)).json();
+  assert.match(target.uploadUrl,/^https:\/\/example\.supabase\.co\/storage\/v1\/object\/upload\/sign\/payment-proofs\//);
+  assert.equal((await uploadTarget(order.number,c.token,'image/gif')).statusCode,400);
+  const notUploaded=await submitWith(order.number,c.token,target.path);assert.equal(notUploaded.json().error.code,'PROOF_NOT_UPLOADED');
+  assert.equal((await submitWith(order.number,c.token,'other/1.png')).json().error.code,'INVALID_PATH');
+  files.set(target.path,4*1024*1024);assert.equal((await submitWith(order.number,c.token,target.path)).json().error.code,'PROOF_TOO_LARGE');
+  assert.equal((await read(order.number,c.token)).json().order.status,'awaiting_payment');
+  files.set(target.path,2000);
+  const ok=await submitWith(order.number,c.token,target.path);assert.equal(ok.statusCode,200,ok.body);
+  assert.equal(ok.json().order.status,'payment_verification');assert.equal(ok.json().order.hasPaymentProof,true);
+  assert.equal(Number((await pg.query<{count:string}>('select count(*) from public.payment_proofs')).rows[0].count),1);
+  assert.equal((await uploadTarget(order.number,c.token)).statusCode,409);
+});
+test('admin can read the proof, and confirm payment directly without one',async()=>{
+  const c=create();const {order}=(await c.response).json();
+  const none=await app.inject({url:`/v1/admin/orders/${order.number}/payment-proof`,headers:{authorization:'Bearer admin'},remoteAddress:ip()});assert.equal(none.statusCode,404);
+  await submit(order.number,c.token);
+  const url=await app.inject({url:`/v1/admin/orders/${order.number}/payment-proof`,headers:{authorization:'Bearer admin'},remoteAddress:ip()});
+  assert.equal(url.statusCode,200);assert.match(url.json().url,/^https:\/\/signed\.example\//);
+  assert.equal((await app.inject({url:`/v1/admin/orders/${order.number}/payment-proof`,remoteAddress:ip()})).statusCode,401);
+  const direct=create();const second=(await direct.response).json().order;
+  const confirmed=await transition(second.number,{status:'in_production',note:'Notifikasi bayar sudah masuk'});assert.equal(confirmed.statusCode,200,confirmed.body);assert.ok(confirmed.json().order.paidAt);
+});
+
+test('buyer can read only their own payment proof',async()=>{
+  const c=create();const {order}=(await c.response).json();
+  const read1=(token:string)=>app.inject({url:`/v1/orders/${order.number}/payment-proof`,headers:{'x-order-token':token},remoteAddress:ip()});
+  assert.equal((await read1(c.token)).statusCode,404);
+  await submit(order.number,c.token);
+  assert.match((await read1(c.token)).json().url,/^https:\/\/signed\.example\//);
+  assert.equal((await read1(randomBytes(32).toString('hex'))).statusCode,404);
+  assert.equal((await read1('bad')).statusCode,401);
+});

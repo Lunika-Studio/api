@@ -1,13 +1,19 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 export const PRODUCT_BUCKET = 'products';
+export const PAYMENT_PROOF_BUCKET = 'payment-proofs';
+export type StorageBucket = typeof PRODUCT_BUCKET | typeof PAYMENT_PROOF_BUCKET;
 
 /** Supabase Storage calls the API needs, kept behind an interface so tests never reach the network. */
 export interface StorageGateway {
   /** Token sekali pakai agar browser admin bisa mengunggah satu file ke path itu langsung ke Storage. */
-  createUploadToken(path: string): Promise<string>;
-  exists(path: string): Promise<boolean>;
-  remove(paths: string[]): Promise<void>;
+  createUploadToken(path: string, bucket?: StorageBucket): Promise<string>;
+  exists(path: string, bucket?: StorageBucket): Promise<boolean>;
+  remove(paths: string[], bucket?: StorageBucket): Promise<void>;
+  /** Ukuran file terunggah (byte), atau null bila belum ada. */
+  size(path: string, bucket?: StorageBucket): Promise<number | null>;
+  /** URL baca singkat untuk bucket privat. */
+  createReadUrl(path: string, bucket?: StorageBucket, expiresInSeconds?: number): Promise<string>;
 }
 
 export class StorageGatewayError extends Error {
@@ -15,22 +21,32 @@ export class StorageGatewayError extends Error {
 }
 
 export function supabaseStorageGateway(client: SupabaseClient): StorageGateway {
-  const bucket = () => client.storage.from(PRODUCT_BUCKET);
+  const bucketOf = (name: StorageBucket) => client.storage.from(name);
   return {
-    async createUploadToken(path) {
-      const { data, error } = await bucket().createSignedUploadUrl(path);
+    async createUploadToken(path, bucket = PRODUCT_BUCKET) {
+      const { data, error } = await bucketOf(bucket).createSignedUploadUrl(path);
       if (error || !data) throw new StorageGatewayError();
       return data.token;
     },
-    async exists(path) {
-      const { data, error } = await bucket().exists(path);
+    async exists(path, bucket = PRODUCT_BUCKET) {
+      const { data, error } = await bucketOf(bucket).exists(path);
       if (error) throw new StorageGatewayError();
       return data;
     },
-    async remove(paths) {
+    async remove(paths, bucket = PRODUCT_BUCKET) {
       if (paths.length === 0) return;
-      const { error } = await bucket().remove(paths);
+      const { error } = await bucketOf(bucket).remove(paths);
       if (error) throw new StorageGatewayError();
+    },
+    async size(path, bucket = PRODUCT_BUCKET) {
+      const { data, error } = await bucketOf(bucket).info(path);
+      if (error || !data) return null;
+      return typeof data.size === 'number' ? data.size : null;
+    },
+    async createReadUrl(path, bucket = PRODUCT_BUCKET, expiresInSeconds = 60) {
+      const { data, error } = await bucketOf(bucket).createSignedUrl(path, expiresInSeconds);
+      if (error || !data) throw new StorageGatewayError();
+      return data.signedUrl;
     },
   };
 }

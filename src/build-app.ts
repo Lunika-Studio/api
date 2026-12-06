@@ -19,6 +19,7 @@ import { registerProductPhotoRoutes } from './admin-product-photos.js';
 import { supabaseStorageGateway, type StorageGateway } from './storage-gateway.js';
 import { komerceShippingGateway, type ShippingGateway } from './shipping-gateway.js';
 import { registerShippingRoutes } from './shipping.js';
+import { registerOrderRoutes } from './orders.js';
 import { registerAdminShippingRoutes } from './admin-shipping.js';
 import { registerFilamentRoutes } from './filaments.js';
 import { availabilitySql, publicProductUrl, registerProductRoutes } from './products.js';
@@ -104,7 +105,8 @@ export async function buildApp(config: Config, options: { database?: Database; a
   registerCategoryRoutes(app, { database, auth });
   registerFilamentRoutes(app, { database, auth });
   registerAdminShippingRoutes(app, { database, auth });
-  registerShippingRoutes(app, { database, gateway: shipping, originId: config.SHIPPING_ORIGIN_ID, cacheMs: config.SHIPPING_CACHE_HOURS * 60 * 60 * 1000 });
+  const { quoteRates } = registerShippingRoutes(app, { database, gateway: shipping, originId: config.SHIPPING_ORIGIN_ID, cacheMs: config.SHIPPING_CACHE_HOURS * 60 * 60 * 1000 });
+  registerOrderRoutes(app, { database, auth, storage, quoteRates, supabaseUrl: config.SUPABASE_URL });
   registerAdminProductRoutes(app, { database, auth, storage, supabaseUrl: config.SUPABASE_URL });
   registerProductPhotoRoutes(app, { database, auth, storage, supabaseUrl: config.SUPABASE_URL });
   registerProductRoutes(app, { database, supabaseUrl: config.SUPABASE_URL });
