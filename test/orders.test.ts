@@ -21,12 +21,15 @@ let variantId: string;
 let sequence = 0;
 const ip = () => `10.20.${Math.floor(++sequence / 250)}.${sequence % 250 + 1}`;
 const input = (): CreateOrderInput => ({
-  address: {name:'Local test',whatsapp:'081234567890',street:'Alamat uji lokal',destination:{id:501,label:'Gambir, Jakarta',province:'DKI Jakarta',city:'Jakarta',district:'Gambir',subdistrict:'Gambir',zipCode:'10110'}},
+  address: {name:'Local test',whatsapp:'081234567890',email:'Pembeli@Example.test',street:'Alamat uji lokal',destination:{id:501,label:'Gambir, Jakarta',province:'DKI Jakarta',city:'Jakarta',district:'Gambir',subdistrict:'Gambir',zipCode:'10110'}},
   items:[{slug:'name-keychain',quantity:2,customization:{kind:'name',text:'Ab c',fontKey:'fredoka',bodyFilamentId:filamentId,fontFilamentId:filamentId}}],
   shipping:{courierCode:'jne',service:'REG'},expectedTotal:26000,
 });
 const create = (body: unknown = input(), key = randomUUID(), token = randomBytes(32).toString('hex')) => ({token,key,response:app.inject({method:'POST',url:'/v1/orders',headers:{'x-order-token':token,'idempotency-key':key},payload:body as object,remoteAddress:ip()})});
 const read = (number: string, token: string) => app.inject({url:`/v1/orders/${number}`,headers:{'x-order-token':token},remoteAddress:ip()});
+const sent: { to: string[]; subject: string; text: string }[] = [];
+let mailFails = false;
+const mailer = { async send(message: { to: string[]; subject: string; text: string }) { if (mailFails) throw new Error('smtp down'); sent.push(message); } };
 const files = new Map<string, number>();
 const storage = {
   async createUploadToken(path: string) { return `token-${path}`; },
@@ -51,7 +54,7 @@ before(async () => {
   for (const file of (await readdir(dir)).filter(name=>name.endsWith('.sql')).sort()) await pg.exec(await readFile(new URL(file,dir),'utf8'));
   await pg.query("insert into auth.users(id,email) values ($1,'admin@example.test')",[adminId]);
   await pg.query("insert into public.admin_users(user_id,role) values ($1,'owner')",[adminId]);
-  app = await buildApp(readConfig({NODE_ENV:'test',SHIPPING_ORIGIN_ID:'17',SUPABASE_URL:'https://example.supabase.co'}), {database,auth,shipping,storage,logger:false});
+  app = await buildApp(readConfig({NODE_ENV:'test',SHIPPING_ORIGIN_ID:'17',SUPABASE_URL:'https://example.supabase.co'}), {database,auth,shipping,storage,mailer,logger:false});
 });
 after(async()=>{await app.close();await pg.close();});
 beforeEach(async()=>{
@@ -196,4 +199,33 @@ test('buyer can read only their own payment proof',async()=>{
   assert.match((await read1(c.token)).json().url,/^https:\/\/signed\.example\//);
   assert.equal((await read1(randomBytes(32).toString('hex'))).statusCode,404);
   assert.equal((await read1('bad')).statusCode,401);
+});
+
+test('emails go to the buyer on each status change and to admins on new orders and proofs',async()=>{
+  sent.length=0;
+  const c=create();const {order}=(await c.response).json();
+  assert.equal(order.email,'pembeli@example.test');
+  assert.deepEqual(sent.map(m=>m.to),[['pembeli@example.test'],['admin@example.test']]);
+  assert.match(sent[0].subject,new RegExp(order.number));assert.ok(sent[0].text.includes('Rp 26.'));
+  assert.ok(!sent[0].text.includes(c.token),'token must never be emailed');
+  sent.length=0;
+  await submit(order.number,c.token);
+  assert.deepEqual(sent.map(m=>m.to),[['pembeli@example.test'],['admin@example.test']]);
+  sent.length=0;
+  await transition(order.number,{status:'in_production'});
+  await transition(order.number,{status:'shipped',trackingNumber:'RESI123'});
+  await transition(order.number,{status:'completed'});
+  assert.deepEqual(sent.map(m=>m.to),[['pembeli@example.test'],['pembeli@example.test'],['pembeli@example.test']]);
+  assert.ok(sent[1].text.includes('RESI123'));
+});
+test('a mail outage never blocks orders, and bad or missing emails are refused',async()=>{
+  mailFails=true;
+  try{
+    const c=create();const r=await c.response;assert.equal(r.statusCode,201,r.body);
+    assert.equal((await submit(r.json().order.number,c.token)).statusCode,200);
+  }finally{mailFails=false;}
+  for(const email of [undefined,'bukan-email','a@b']){
+    const body=input() as unknown as {address:Record<string,unknown>};if(email===undefined)delete body.address.email;else body.address.email=email;
+    assert.equal((await create(body).response).statusCode,400,String(email));
+  }
 });

@@ -8,7 +8,7 @@ export const orderCustomizationSchema = z.discriminatedUnion('kind', [
 export type OrderCustomization = z.infer<typeof orderCustomizationSchema>;
 const destinationSchema = z.object({ id: z.number().int().positive(), label: z.string().trim().min(1).max(300), province: z.string().max(100), city: z.string().max(100), district: z.string().max(100), subdistrict: z.string().max(100), zipCode: z.string().max(10) }).strict();
 export const createOrderSchema = z.object({
-  address: z.object({ name: z.string().trim().min(2).max(100), whatsapp: z.string().trim().regex(/^\+?[0-9]{9,15}$/), street: z.string().trim().min(8).max(300), destination: destinationSchema,
+  address: z.object({ name: z.string().trim().min(2).max(100), whatsapp: z.string().trim().regex(/^\+?[0-9]{9,15}$/), email: z.string().trim().toLowerCase().max(254).pipe(z.email()), street: z.string().trim().min(8).max(300), destination: destinationSchema,
     location: z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) }).strict().optional(),
   }).strict(),
   items: z.array(z.object({ slug: z.string().max(100).regex(/^[a-z0-9]+(-[a-z0-9]+)*$/), quantity: z.number().int().min(1).max(99), variantId: z.uuid().optional(), customization: orderCustomizationSchema.nullable().default(null) }).strict()).min(1).max(50),
@@ -28,7 +28,7 @@ export interface OrderOption { label: string; value: string; color?: string }
 export interface OrderItem { id: string; productSlug: string; name: string; summary: string; options: OrderOption[]; customization: OrderCustomization | null; unitPrice: number; quantity: number; image: string | null }
 export interface OrderDetail {
   number: string; status: CustomerOrderStatus; createdAt: string; expiresAt: string; serverTime: string;
-  customerName: string; whatsapp: string; shippingAddress: string; destination: CreateOrderInput['address']['destination']; location: CreateOrderInput['address']['location'] | null;
+  customerName: string; whatsapp: string; email: string | null; shippingAddress: string; destination: CreateOrderInput['address']['destination']; location: CreateOrderInput['address']['location'] | null;
   courier: string; service: string; trackingNumber: string | null; subtotal: number; shippingCost: number; uniqueCode: number; total: number;
   qrisImagePath: string; hasPaymentProof: boolean; paymentSubmittedAt: string | null; paidAt: string | null;
   items: OrderItem[]; history: { status: CustomerOrderStatus; createdAt: string; note: string }[];

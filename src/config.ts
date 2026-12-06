@@ -13,6 +13,12 @@ const schema = z.object({
   // Ongkir (RajaOngkir/Komerce). Tanpa kunci atau asal, endpoint ongkir menjawab 503.
   RAJAONGKIR_API_KEY: optionalValue,
   SHIPPING_ORIGIN_ID: z.preprocess(value => value === '' ? undefined : value, z.coerce.number().int().positive().optional()),
+  // Email progres pesanan (SMTP). Tanpa ketiganya, email tidak dikirim dan pesanan tetap jalan.
+  SMTP_HOST: optionalValue,
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(465),
+  SMTP_USER: optionalValue,
+  SMTP_PASSWORD: optionalValue,
+  MAIL_FROM: z.preprocess(value => value === '' ? undefined : value, z.email().optional()),
   SHIPPING_CACHE_HOURS: z.coerce.number().int().min(1).max(168).default(24),
 });
 export type Config = z.infer<typeof schema>;

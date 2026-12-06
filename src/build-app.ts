@@ -16,6 +16,7 @@ import { registerAdminRoutes } from './admin-users.js';
 import { registerCategoryRoutes } from './admin-categories.js';
 import { registerAdminProductRoutes } from './admin-products.js';
 import { registerProductPhotoRoutes } from './admin-product-photos.js';
+import { smtpMailGateway, type MailGateway } from './mailer.js';
 import { supabaseStorageGateway, type StorageGateway } from './storage-gateway.js';
 import { komerceShippingGateway, type ShippingGateway } from './shipping-gateway.js';
 import { registerShippingRoutes } from './shipping.js';
@@ -24,7 +25,7 @@ import { registerAdminShippingRoutes } from './admin-shipping.js';
 import { registerFilamentRoutes } from './filaments.js';
 import { availabilitySql, publicProductUrl, registerProductRoutes } from './products.js';
 
-export async function buildApp(config: Config, options: { database?: Database; auth?: AuthGateway; storage?: StorageGateway; shipping?: ShippingGateway; logger?: boolean; factory?: typeof Fastify } = {}) {
+export async function buildApp(config: Config, options: { database?: Database; auth?: AuthGateway; storage?: StorageGateway; mailer?: MailGateway; shipping?: ShippingGateway; logger?: boolean; factory?: typeof Fastify } = {}) {
   const app = (options.factory ?? Fastify)({
     logger: options.logger === false ? false : {
       level: 'info',
@@ -106,7 +107,7 @@ export async function buildApp(config: Config, options: { database?: Database; a
   registerFilamentRoutes(app, { database, auth });
   registerAdminShippingRoutes(app, { database, auth });
   const { quoteRates } = registerShippingRoutes(app, { database, gateway: shipping, originId: config.SHIPPING_ORIGIN_ID, cacheMs: config.SHIPPING_CACHE_HOURS * 60 * 60 * 1000 });
-  registerOrderRoutes(app, { database, auth, storage, quoteRates, supabaseUrl: config.SUPABASE_URL });
+  registerOrderRoutes(app, { database, auth, storage, mailer: options.mailer ?? smtpMailGateway(config), quoteRates, supabaseUrl: config.SUPABASE_URL });
   registerAdminProductRoutes(app, { database, auth, storage, supabaseUrl: config.SUPABASE_URL });
   registerProductPhotoRoutes(app, { database, auth, storage, supabaseUrl: config.SUPABASE_URL });
   registerProductRoutes(app, { database, supabaseUrl: config.SUPABASE_URL });
