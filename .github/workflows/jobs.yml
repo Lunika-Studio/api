@@ -1,0 +1,49 @@
+name: Scheduled jobs
+
+# Jadwal memakai UTC. 18:00 UTC = 01:00 WIB. Workflow terjadwal hanya jalan dari branch utama (main).
+on:
+  schedule:
+    - cron: '0 * * * *'
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Secret `CRON_SECRET` dan variabel `API_URL` disimpan per GitHub Environment (production, development).
+jobs:
+  hourly:
+    # Tiap jam, hanya produksi: tandai pesanan kedaluwarsa dan bersihkan catatan pembatas.
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0 * * * *'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 5
+    env:
+      API_URL: ${{ vars.API_URL }}
+      CRON_SECRET: ${{ secrets.CRON_SECRET }}
+    steps:
+      - name: Maintenance
+        run: |
+          curl --fail --silent --show-error --retry 2 --max-time 60 -o /dev/null -X POST -H "Authorization: Bearer $CRON_SECRET" "$API_URL/v1/internal/jobs/maintenance"
+
+  daily:
+    # Tiap hari 01.00 WIB. Dev ikut dipanggil agar proyek Supabase Free tidak di-pause; rekap hanya untuk produksi.
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0 18 * * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [production, development]
+    environment: ${{ matrix.target }}
+    env:
+      API_URL: ${{ vars.API_URL }}
+      CRON_SECRET: ${{ secrets.CRON_SECRET }}
+    steps:
+      - name: Maintenance dan ping database
+        run: |
+          curl --fail --silent --show-error --retry 2 --max-time 60 -o /dev/null -X POST -H "Authorization: Bearer $CRON_SECRET" "$API_URL/v1/internal/jobs/maintenance"
+      - name: Rekap harian
+        if: matrix.target == 'production'
+        run: |
+          curl --fail --silent --show-error --retry 2 --max-time 60 -o /dev/null -X POST -H "Authorization: Bearer $CRON_SECRET" "$API_URL/v1/internal/jobs/daily-recap"

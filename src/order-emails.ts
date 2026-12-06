@@ -107,3 +107,27 @@ export function adminMail(event: 'created' | 'proof', order: OrderDetail, links:
     paragraphs: ['Pembeli sudah mengunggah bukti bayar. Periksa di dashboard lalu setujui atau batalkan.'], rows, items: order.items.map(toItem), action,
   }, links);
 }
+
+export interface DailyRecap {
+  date: string; created: number; paid: number; revenue: number; expired: number;
+  monthCreated: number; monthPaid: number; monthRevenue: number;
+  queue: { awaitingPayment: number; paymentVerification: number; staleVerification: number; inProduction: number; shipped: number };
+}
+
+/** Rekap harian untuk admin: angka kemarin (WIB), bulan berjalan, dan antrean saat ini. Tanpa data pembeli. */
+export function recapMail(recap: DailyRecap, links: EmailLinks): Mail {
+  const { queue } = recap;
+  const rows: [string, string][] = [
+    ['Pesanan baru', String(recap.created)], ['Pesanan dibayar', String(recap.paid)], ['Omzet barang', rupiah(recap.revenue)], ['Kedaluwarsa', String(recap.expired)],
+    ['Bulan ini, pesanan baru', String(recap.monthCreated)], ['Bulan ini, dibayar', String(recap.monthPaid)], ['Bulan ini, omzet barang', rupiah(recap.monthRevenue)],
+    ['Menunggu pembayaran', String(queue.awaitingPayment)], ['Menunggu verifikasi', String(queue.paymentVerification)], ['Sedang dikerjakan', String(queue.inProduction)], ['Dikirim', String(queue.shipped)],
+  ];
+  const paragraphs = [`Ringkasan toko untuk tanggal ${recap.date}.`];
+  if (queue.staleVerification > 0) paragraphs.push(`${queue.staleVerification} pesanan sudah lebih dari 12 jam menunggu verifikasi pembayaran. Periksa di dashboard.`);
+  return build(`Rekap harian Lunika, ${recap.date}`, {
+    preheader: `${recap.created} pesanan baru, ${recap.paid} dibayar, omzet barang ${rupiah(recap.revenue)}.`,
+    title: 'Rekap harian', badge: { label: recap.date, color: '#1d4f91', background: '#dbe8f8' },
+    paragraphs, rows, action: { label: 'Buka dashboard', url: links.dashboard },
+    note: 'Omzet dihitung dari harga barang tanpa ongkir, hanya untuk pesanan yang sudah dibayar.',
+  }, links);
+}
