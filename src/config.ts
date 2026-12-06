@@ -23,6 +23,8 @@ const schema = z.object({
   PROXY_SHARED_SECRET: z.preprocess(value => value === '' ? undefined : value, z.string().min(16).optional()),
   // Cloudflare Turnstile (captcha di pembuatan pesanan). Tanpa secret, pemeriksaan captcha dilewati.
   TURNSTILE_SECRET_KEY: optionalValue,
+  // Secret untuk job terjadwal (GitHub Actions memanggil /v1/internal/jobs/*). Tanpa ini, endpoint job menjawab 503.
+  CRON_SECRET: z.preprocess(value => value === '' ? undefined : value, z.string().min(24).optional()),
   // Alamat dasar untuk tautan dan logo di email (ubah ke domain produksi saat go-live).
   STORE_URL: z.url().default('https://dev.lunikastudio.com'),
   DASHBOARD_URL: z.url().default('https://dev-dashboard.lunikastudio.com'),

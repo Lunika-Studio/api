@@ -55,6 +55,12 @@ export async function expireOrders(database: Database) {
   });
 }
 
+/** Alamat email semua admin; dipakai untuk pemberitahuan pesanan dan rekap harian. */
+export async function adminEmails(database: Database) {
+  const { rows } = await database.query<{ email: string }>('select distinct u.email from public.admin_users a join auth.users u on u.id = a.user_id where u.email is not null');
+  return rows.map(row => row.email);
+}
+
 async function detail(tx: Queryable, row: OrderRow, admin = false): Promise<OrderDetail> {
   const { rows: items } = await tx.query<{ id: string; product_slug: string; product_name: string; variant_label: string; options: OrderDetail['items'][number]['options']; customization: OrderDetail['items'][number]['customization']; unit_price: number; quantity: number; image_url: string | null }>(
     'select * from public.order_items where order_id = $1 order by id', [row.id]);
@@ -92,10 +98,6 @@ export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Dat
     } catch {
       request.log.warn({ requestId: request.id }, 'Order email was not sent');
     }
-  };
-  const adminEmails = async (database: Database) => {
-    const { rows } = await database.query<{ email: string }>('select distinct u.email from public.admin_users a join auth.users u on u.id = a.user_id where u.email is not null');
-    return rows.map(row => row.email);
   };
   const notify = async (event: OrderMailEvent, order: OrderDetail, request: FastifyRequest, database: Database) => {
     if (!deps.mailer) return;
