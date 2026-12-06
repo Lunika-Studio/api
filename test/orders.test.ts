@@ -321,3 +321,15 @@ test('one address receives a limited number of buyer emails per day',async()=>{
   assert.equal(sent.filter(m=>m.to.includes('pembeli@example.test')).length,0,'over the daily limit the buyer email is skipped, the order still moves on');
   assert.equal((await read(order.number,c.token)).json().order.status,'in_production');
 });
+
+test('simultaneous orders cannot slip past the pending cap for one email',async()=>{
+  await pg.exec('truncate public.rate_limits');
+  const email='serempak@example.test';
+  const results=await Promise.all(Array.from({length:6},(_,i)=>{
+    const body=withContact(email,`08133000000${i}`);
+    return app.inject({method:'POST',url:'/v1/orders',headers:{'x-order-token':randomBytes(32).toString('hex'),'idempotency-key':randomUUID()},payload:body,remoteAddress:`10.88.0.${i+1}`});
+  }));
+  const codes=results.map(r=>r.statusCode).sort();
+  assert.deepEqual(codes,[201,201,201,429,429,429],results.map(r=>r.body.slice(0,80)).join(' | '));
+  assert.equal(Number((await pg.query<{count:string}>("select count(*) from public.orders where lower(email)=$1 and status='awaiting_payment'",[email])).rows[0].count),3);
+});

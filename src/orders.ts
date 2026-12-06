@@ -162,6 +162,10 @@ export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Dat
         const order = await database.transaction(async tx => {
           const replay = await previous(tx, key, hash, requestHash);
           if (replay) return replay;
+          // Kunci per email, WhatsApp, dan klien (urutan tetap agar tidak saling mengunci) supaya permintaan serempak tidak melewati batas.
+          for (const lock of [`email:${input.address.email}`, `wa:${input.address.whatsapp}`, `client:${client}`].sort()) {
+            await tx.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [lock]);
+          }
           const { rows: pending } = await tx.query<{ by_email: string; by_whatsapp: string; by_client: string }>(`select
               count(*) filter (where lower(email) = $1) by_email, count(*) filter (where whatsapp = $2) by_whatsapp, count(*) filter (where client_hash = $3) by_client
             from public.orders where status = 'awaiting_payment' and expires_at > clock_timestamp() and request_hash is not null`,
