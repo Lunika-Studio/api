@@ -10,10 +10,11 @@ import { HttpError } from './errors.js';
 import { createAdminGuard } from './admin-auth.js';
 import { publicProductUrl } from './products.js';
 import { adminMail, buyerMail, type OrderMailEvent } from './order-emails.js';
+import type { EmailLinks } from './email-layout.js';
 import type { MailGateway } from './mailer.js';
 import { consume } from './abuse.js';
 import type { CaptchaVerifier } from './captcha.js';
-import { PAYMENT_PROOF_BUCKET, StorageGatewayError, type StorageGateway } from './storage-gateway.js';
+import { ORDER_PREVIEW_BUCKET, PAYMENT_PROOF_BUCKET, StorageGatewayError, type StorageGateway } from './storage-gateway.js';
 
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 const iso = (value: string | Date) => new Date(value).toISOString();
@@ -70,7 +71,7 @@ async function detail(tx: Queryable, row: OrderRow, admin = false): Promise<Orde
   };
 }
 
-export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Database; auth?: AuthGateway; storage?: StorageGateway; mailer?: MailGateway; clientKey: (request: FastifyRequest) => string; clientIp: (request: FastifyRequest) => string; captcha?: CaptchaVerifier; supabaseUrl?: string; quoteRates: (input: ShippingRatesInput) => Promise<ShippingRateList> }) {
+export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Database; auth?: AuthGateway; storage?: StorageGateway; mailer?: MailGateway; clientKey: (request: FastifyRequest) => string; clientIp: (request: FastifyRequest) => string; captcha?: CaptchaVerifier; emailLinks: EmailLinks; supabaseUrl?: string; quoteRates: (input: ShippingRatesInput) => Promise<ShippingRateList> }) {
   const requireAdmin = createAdminGuard(deps);
   const db = () => {
     if (!deps.database) throw new HttpError(503, 'ORDER_UNAVAILABLE', 'Pesanan belum tersedia. Coba lagi sebentar.');
@@ -84,7 +85,7 @@ export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Dat
     try { return await work(); } catch (error) { throw error instanceof StorageGatewayError ? new HttpError(503, 'STORAGE_UNAVAILABLE', 'Penyimpanan bukti bayar belum bisa dihubungi. Coba lagi sebentar.') : error; }
   };
   // Email bersifat tambahan: gagal kirim tidak boleh menggagalkan pesanan, dan alamat tidak pernah ditulis ke log.
-  const sendMail = async (to: string[], mail: { subject: string; text: string }, request: FastifyRequest) => {
+  const sendMail = async (to: string[], mail: { subject: string; text: string; html?: string }, request: FastifyRequest) => {
     if (!deps.mailer || to.length === 0) return;
     try {
       await Promise.race([deps.mailer.send({ to, ...mail }), new Promise<never>((_, reject) => setTimeout(() => reject(new Error('mail timeout')), 9000).unref())]);
@@ -102,12 +103,12 @@ export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Dat
     if (order.email && event !== 'created') {
       // Satu alamat hanya boleh menerima beberapa email per hari dari toko, walau banyak pesanan memakai alamat itu.
       const { allowed } = await consume(database, `mail-buyer:${sha(order.email.toLowerCase())}`, 12, 86400).catch(() => ({ allowed: false }));
-      if (allowed) await sendMail([order.email], buyerMail(event, order), request);
+      if (allowed) await sendMail([order.email], buyerMail(event, order, deps.emailLinks), request);
     }
     if (event !== 'created' && event !== 'proof') return;
     // Batas email ke admin per jam supaya inbox tidak banjir saat ada serangan.
     const { allowed } = await consume(database, `mail-admin:${event}`, 30, 3600).catch(() => ({ allowed: false }));
-    if (allowed) await sendMail(await adminEmails(database).catch(() => []), adminMail(event, order), request);
+    if (allowed) await sendMail(await adminEmails(database).catch(() => []), adminMail(event, order, deps.emailLinks), request);
   };
   const access = async (tx: Queryable, number: string, hash: string) => {
     const { rows } = await tx.query<OrderRow>('select * from public.orders where order_number = $1 and token_hash = $2 for update', [number, hash]);
@@ -126,7 +127,27 @@ export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Dat
     return { enabled: rows[0]?.checkout_enabled ?? false, paymentMethod: 'qris', paymentWindowSeconds: 3600 };
   });
 
-  app.post('/v1/orders', limits(6), async (request, reply) => {
+  // Snapshot desain dari browser: hanya PNG/JPEG/WebP asli (dicek dari byte awal) dan maksimal 150 KB. Gagal = pakai foto produk, pesanan tetap jalan.
+  const storePreviews = async (images: (string | undefined)[]): Promise<(string | null)[]> => Promise.all(images.map(async image => {
+    if (!image || !deps.storage || !deps.supabaseUrl) return null;
+    try {
+      const [, type, data] = /^data:image\/(png|jpeg|webp);base64,(.+)$/.exec(image) ?? [];
+      if (!type) return null;
+      const bytes = Buffer.from(data, 'base64');
+      const real = bytes.length > 12 && bytes.length <= 150_000 && (
+        (type === 'png' && bytes.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]))) ||
+        (type === 'jpeg' && bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) ||
+        (type === 'webp' && bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP'));
+      if (!real) return null;
+      const path = `${new Date().toISOString().slice(0, 7)}/${randomUUID()}.${type === 'jpeg' ? 'jpg' : type}`;
+      await deps.storage.upload(path, bytes, `image/${type}`, ORDER_PREVIEW_BUCKET);
+      return `${deps.supabaseUrl.replace(/\/$/, '')}/storage/v1/object/public/${ORDER_PREVIEW_BUCKET}/${path}`;
+    } catch {
+      return null;
+    }
+  }));
+
+  app.post('/v1/orders', { ...limits(6), bodyLimit: 1_500_000 }, async (request, reply) => {
     const input = createOrderSchema.parse(request.body);
     const key = z.uuid().parse(request.headers['idempotency-key']);
     const hash = tokenHash(request);
@@ -156,6 +177,7 @@ export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Dat
     const rate = quote.rates.find(item => item.courierCode === input.shipping.courierCode && item.service === input.shipping.service);
     if (!rate) throw new HttpError(422, 'SHIPPING_CHANGED', 'Layanan ekspedisi sudah berubah. Pilih ulang ekspedisi.');
 
+    const previewUrls = await storePreviews(input.items.map(item => item.previewImage));
     for (let attempt = 0; attempt < 4; attempt++) {
       let fresh = false;
       try {
@@ -183,14 +205,14 @@ export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Dat
           const byFilament = new Map(filaments.map(item => [item.id, item]));
           let subtotal = 0;
           let weight = 0;
-          const lines = input.items.map(item => {
+          const lines = input.items.map((item, index) => {
             const product = bySlug.get(item.slug);
             if (!product) throw new HttpError(422, 'PRODUCT_UNAVAILABLE', 'Ada produk yang sudah tidak tersedia.');
             if (product.weight_gram === null) throw new HttpError(422, 'WEIGHT_MISSING', 'Berat produk belum diisi.');
             const priced = priceOrderItem(product, item.customization, byFilament);
             subtotal += priced.unitPrice * item.quantity;
             weight += product.weight_gram * item.quantity;
-            return { ...item, product, ...priced };
+            return { ...item, previewUrl: previewUrls[index], product, ...priced };
           });
           if (Math.max(1, Math.ceil(weight / 1000)) * 1000 !== quote.weightGram || subtotal + rate.price !== input.expectedTotal) {
             throw new HttpError(409, 'PRICE_CHANGED', 'Harga atau berat produk berubah. Muat ulang keranjang dan pilih kembali ekspedisi.');
@@ -229,7 +251,7 @@ export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Dat
             }
             await tx.query(`insert into public.order_items (order_id, variant_id, product_id, product_slug, product_name, sku, variant_label, unit_price, quantity, reserved_stock, customization, options, image_url)
               values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13)`,
-            [inserted[0].id, line.variantId ?? null, line.product.id, line.product.slug, line.product.name, variant?.sku ?? line.product.slug, line.summary, line.unitPrice, line.quantity, line.product.track_stock, JSON.stringify(line.customization), JSON.stringify(line.options), line.product.image_path && deps.supabaseUrl ? publicProductUrl(deps.supabaseUrl, line.product.image_path) : null]);
+            [inserted[0].id, line.variantId ?? null, line.product.id, line.product.slug, line.product.name, variant?.sku ?? line.product.slug, line.summary, line.unitPrice, line.quantity, line.product.track_stock, JSON.stringify(line.customization), JSON.stringify(line.options), line.previewUrl ?? (line.product.image_path && deps.supabaseUrl ? publicProductUrl(deps.supabaseUrl, line.product.image_path) : null)]);
           }
           await tx.query("insert into public.order_status_history (order_id, to_status) values ($1, 'awaiting_payment')", [inserted[0].id]);
           return detail(tx, inserted[0]);

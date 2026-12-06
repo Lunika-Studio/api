@@ -28,6 +28,7 @@ const storage: StorageGateway = {
   async createUploadToken(path) { if (storageFails) throw new StorageGatewayError(); return `token-for-${path}`; },
   async exists(path) { if (storageFails) throw new StorageGatewayError(); return files.has(path); },
   async remove(paths) { if (storageFails) throw new StorageGatewayError(); for (const path of paths) files.delete(path); },
+  async upload() {},
   async size(path) { return files.has(path) ? 1000 : null; },
   async createReadUrl(path) { return `https://example.test/${path}`; },
 };

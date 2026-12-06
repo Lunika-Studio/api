@@ -1,7 +1,7 @@
 import nodemailer from 'nodemailer';
 import type { Config } from './config.js';
 
-export interface MailMessage { to: string[]; subject: string; text: string }
+export interface MailMessage { to: string[]; subject: string; text: string; html?: string }
 
 /** Pengiriman email di balik interface supaya tes tidak menyentuh jaringan. */
 export interface MailGateway { send(message: MailMessage): Promise<void> }
@@ -19,9 +19,9 @@ export function smtpMailGateway(config: Config): MailGateway | undefined {
     socketTimeout: 8000,
   });
   return {
-    async send({ to, subject, text }) {
+    async send({ to, subject, text, html }) {
       // Penerima disebar lewat BCC supaya alamat pembeli dan admin tidak saling terlihat.
-      await transport.sendMail({ from: `Lunika Studio <${from}>`, to: from, bcc: to, subject, text });
+      await transport.sendMail({ from: `Lunika Studio <${from}>`, to: from, bcc: to, subject, text, html });
     },
   };
 }

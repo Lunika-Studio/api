@@ -4,6 +4,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { createClientKey, consume } from '../src/abuse.js';
+import { adminMail, buyerMail } from '../src/order-emails.js';
 import { turnstileVerifier } from '../src/captcha.js';
 import { buildApp } from '../src/build-app.js';
 import { readConfig } from '../src/config.js';
@@ -31,11 +32,14 @@ const create = (body: unknown = input(), key = randomUUID(), token = randomBytes
 const read = (number: string, token: string) => app.inject({url:`/v1/orders/${number}`,headers:{'x-order-token':token},remoteAddress:ip()});
 let captchaStrict = false;
 const captcha = { async verify(token: string | undefined) { if (!captchaStrict || token === 'good') return 'ok' as const; if (token === 'down') return 'unavailable' as const; return 'failed' as const; } };
-const sent: { to: string[]; subject: string; text: string }[] = [];
+const sent: { to: string[]; subject: string; text: string; html?: string }[] = [];
 let mailFails = false;
-const mailer = { async send(message: { to: string[]; subject: string; text: string }) { if (mailFails) throw new Error('smtp down'); sent.push(message); } };
+const mailer = { async send(message: { to: string[]; subject: string; text: string; html?: string }) { if (mailFails) throw new Error('smtp down'); sent.push(message); } };
 const files = new Map<string, number>();
+const uploads: { path: string; bucket?: string; type: string; size: number }[] = [];
+let uploadFails = false;
 const storage = {
+  async upload(path: string, body: Buffer, type: string, bucket?: string) { if (uploadFails) throw new Error('storage down'); uploads.push({ path, bucket, type, size: body.length }); },
   async createUploadToken(path: string) { return `token-${path}`; },
   async exists(path: string) { return files.has(path); },
   async remove(paths: string[]) { for (const path of paths) files.delete(path); },
@@ -332,4 +336,53 @@ test('simultaneous orders cannot slip past the pending cap for one email',async(
   const codes=results.map(r=>r.statusCode).sort();
   assert.deepEqual(codes,[201,201,201,429,429,429],results.map(r=>r.body.slice(0,80)).join(' | '));
   assert.equal(Number((await pg.query<{count:string}>("select count(*) from public.orders where lower(email)=$1 and status='awaiting_payment'",[email])).rows[0].count),3);
+});
+
+test('emails come as branded HTML with a plain-text twin, escape buyer text, and never carry the access token',async()=>{
+  sent.length=0;
+  const body=input();body.address.name="Siti O'Brien";
+  const c=create(body);const {order}=(await c.response).json();
+  await submit(order.number,c.token);
+  const toAdmin=sent.find(m=>m.to.includes('admin@example.test')&&/Bukti bayar/.test(m.subject))!;
+  const toBuyer=sent.find(m=>m.to.includes('pembeli@example.test'))!;
+  for(const mail of [toAdmin,toBuyer]){
+    assert.ok(mail.html?.startsWith('<!doctype html>'),'html body present');
+    assert.ok(mail.html!.includes(order.number)&&mail.text.includes(order.number));
+    assert.ok(!mail.html!.includes(c.token)&&!mail.text.includes(c.token),'token never emailed');
+    assert.ok(mail.html!.includes('O&#39;Brien')||!mail.html!.includes('Siti'),'apostrophe is escaped');
+  }
+  assert.match(toAdmin.html!,/href="https:\/\/dev-dashboard\.lunikastudio\.com\/pesanan\/LN/);
+  assert.match(toBuyer.html!,/href="https:\/\/dev-store\.lunikastudio\.com\/pesanan\/LN/);
+});
+test('email builders escape markup in every buyer-controlled field',()=>{
+  const links={store:'https://s.example',dashboard:'https://d.example',logo:'https://s.example/logo.png'};
+  const evil={number:'LN1',status:'awaiting_payment',customerName:'<img src=x onerror=alert(1)>',email:'a@b.co',total:1000,uniqueCode:5,courier:'jne',service:'REG',trackingNumber:'"><script>x</script>',
+    items:[{id:'1',productSlug:'x',name:'<b>x</b>',summary:'<script>alert(1)</script>',options:[{label:'<i>Warna</i>',value:'"><u>x</u>',color:'red" onload="x'}],customization:null,unitPrice:1,quantity:1,image:'https://x.example/a.png"><script>y</script>'}]} as never;
+  for(const mail of [adminMail('created',evil,links),adminMail('proof',evil,links),buyerMail('proof',evil,links),buyerMail('shipped',evil,links),buyerMail('cancelled',evil,links)]){
+    assert.ok(!/<script|<img src=x|<b>x|<i>Warna|<u>x|onload="x/.test(mail.html!),mail.subject);
+  }
+});
+
+const dataUrl=(type:string,bytes:Buffer)=>`data:image/${type};base64,${bytes.toString('base64')}`;
+const PNG=Buffer.concat([Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]),randomBytes(64)]);
+const withPreview=(preview?:string)=>{const body=input();(body.items[0] as {previewImage?:string}).previewImage=preview;body.address.email=`${randomUUID()}@example.test`;body.address.whatsapp=`0814${String(Math.floor(Math.random()*1e8)).padStart(8,'0')}`;return body;};
+test('a real design snapshot is stored publicly and becomes the item image',async()=>{
+  uploads.length=0;
+  const r=await create(withPreview(dataUrl('png',PNG))).response;assert.equal(r.statusCode,201,r.body);
+  assert.equal(uploads.length,1);assert.equal(uploads[0].bucket,'order-previews');assert.equal(uploads[0].type,'image/png');assert.match(uploads[0].path,/^\d{4}-\d{2}\/[0-9a-f-]{36}\.png$/);
+  assert.match(r.json().order.items[0].image,/^https:\/\/example\.supabase\.co\/storage\/v1\/object\/public\/order-previews\/\d{4}-\d{2}\/[0-9a-f-]{36}\.png$/);
+});
+test('snapshots that are not real images, or whose storage fails, never block the order',async()=>{
+  uploads.length=0;
+  const fake=await create(withPreview(dataUrl('png',Buffer.from('<svg onload=alert(1)>bukan gambar')))).response;
+  assert.equal(fake.statusCode,201);assert.equal(uploads.length,0,'content that is not a PNG is not stored');
+  const mismatch=await create(withPreview(dataUrl('webp',PNG))).response;
+  assert.equal(mismatch.statusCode,201);assert.equal(uploads.length,0,'declared type must match the real bytes');
+  uploadFails=true;
+  try{const r=await create(withPreview(dataUrl('png',PNG))).response;assert.equal(r.statusCode,201,r.body);assert.equal(r.json().order.items[0].image,null);}finally{uploadFails=false;}
+});
+test('snapshots must be image data URLs of limited size',async()=>{
+  for(const bad of ['https://evil.example/x.png','data:image/svg+xml;base64,PHN2Zz4=','data:text/html;base64,PGgxPg==',dataUrl('png',Buffer.alloc(180_000,1))]){
+    assert.equal((await create(withPreview(bad)).response).statusCode,400,bad.slice(0,40));
+  }
 });

@@ -2,7 +2,8 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 
 export const PRODUCT_BUCKET = 'products';
 export const PAYMENT_PROOF_BUCKET = 'payment-proofs';
-export type StorageBucket = typeof PRODUCT_BUCKET | typeof PAYMENT_PROOF_BUCKET;
+export const ORDER_PREVIEW_BUCKET = 'order-previews';
+export type StorageBucket = typeof PRODUCT_BUCKET | typeof PAYMENT_PROOF_BUCKET | typeof ORDER_PREVIEW_BUCKET;
 
 /** Supabase Storage calls the API needs, kept behind an interface so tests never reach the network. */
 export interface StorageGateway {
@@ -10,6 +11,8 @@ export interface StorageGateway {
   createUploadToken(path: string, bucket?: StorageBucket): Promise<string>;
   exists(path: string, bucket?: StorageBucket): Promise<boolean>;
   remove(paths: string[], bucket?: StorageBucket): Promise<void>;
+  /** Mengunggah berkas dari server (dipakai untuk snapshot desain pesanan). */
+  upload(path: string, body: Buffer, contentType: string, bucket?: StorageBucket): Promise<void>;
   /** Ukuran file terunggah (byte), atau null bila belum ada. */
   size(path: string, bucket?: StorageBucket): Promise<number | null>;
   /** URL baca singkat untuk bucket privat. */
@@ -36,6 +39,10 @@ export function supabaseStorageGateway(client: SupabaseClient): StorageGateway {
     async remove(paths, bucket = PRODUCT_BUCKET) {
       if (paths.length === 0) return;
       const { error } = await bucketOf(bucket).remove(paths);
+      if (error) throw new StorageGatewayError();
+    },
+    async upload(path, body, contentType, bucket = PRODUCT_BUCKET) {
+      const { error } = await bucketOf(bucket).upload(path, body, { contentType, upsert: false });
       if (error) throw new StorageGatewayError();
     },
     async size(path, bucket = PRODUCT_BUCKET) {

@@ -1,6 +1,8 @@
 import { z } from 'zod';
 
 const filamentId = z.uuid();
+/** Panjang maksimal data URL snapshot desain (sekitar 150 KB gambar). */
+export const MAX_PREVIEW_DATA_URL = 210_000;
 export const orderCustomizationSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('clicker'), text: z.string().trim().min(1).max(10).regex(/^[A-Z0-9]+$/), keyFilamentId: filamentId, housingFilamentId: filamentId, letterFilamentId: filamentId }).strict(),
   z.object({ kind: z.literal('name'), text: z.string().trim().min(1).max(12).regex(/^[A-Za-z0-9]+(?: [A-Za-z0-9]+)*$/), fontKey: z.enum(['fredoka', 'pacifico', 'lobster', 'anton', 'bangers']), bodyFilamentId: filamentId, fontFilamentId: filamentId }).strict(),
@@ -11,7 +13,7 @@ export const createOrderSchema = z.object({
   address: z.object({ name: z.string().trim().min(2).max(100).regex(/^[\p{L}\p{M}0-9 .,'’-]+$/u), whatsapp: z.string().trim().regex(/^\+?[0-9]{9,15}$/), email: z.string().trim().toLowerCase().max(254).pipe(z.email()), street: z.string().trim().min(8).max(300), destination: destinationSchema,
     location: z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) }).strict().optional(),
   }).strict(),
-  items: z.array(z.object({ slug: z.string().max(100).regex(/^[a-z0-9]+(-[a-z0-9]+)*$/), quantity: z.number().int().min(1).max(99), variantId: z.uuid().optional(), customization: orderCustomizationSchema.nullable().default(null) }).strict()).min(1).max(50),
+  items: z.array(z.object({ slug: z.string().max(100).regex(/^[a-z0-9]+(-[a-z0-9]+)*$/), quantity: z.number().int().min(1).max(99), variantId: z.uuid().optional(), customization: orderCustomizationSchema.nullable().default(null), previewImage: z.string().max(MAX_PREVIEW_DATA_URL).regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/).optional() }).strict()).min(1).max(50),
   shipping: z.object({ courierCode: z.string().min(2).max(20), service: z.string().min(1).max(100) }).strict(),
   expectedTotal: z.number().int().positive().safe(),
 }).strict();

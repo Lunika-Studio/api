@@ -111,7 +111,7 @@ export async function buildApp(config: Config, options: { database?: Database; a
   registerFilamentRoutes(app, { database, auth });
   registerAdminShippingRoutes(app, { database, auth });
   const { quoteRates } = registerShippingRoutes(app, { database, gateway: shipping, originId: config.SHIPPING_ORIGIN_ID, clientKey, dailyBudget: config.PROVIDER_DAILY_BUDGET, cacheMs: config.SHIPPING_CACHE_HOURS * 60 * 60 * 1000 });
-  registerOrderRoutes(app, { database, auth, storage, mailer: options.mailer ?? smtpMailGateway(config), clientKey, clientIp, captcha: options.captcha ?? (config.TURNSTILE_SECRET_KEY ? turnstileVerifier(config.TURNSTILE_SECRET_KEY) : undefined), quoteRates, supabaseUrl: config.SUPABASE_URL });
+  registerOrderRoutes(app, { database, auth, storage, mailer: options.mailer ?? smtpMailGateway(config), emailLinks: { store: config.STORE_URL.replace(/\/$/, ''), dashboard: config.DASHBOARD_URL.replace(/\/$/, ''), logo: config.EMAIL_LOGO_URL }, clientKey, clientIp, captcha: options.captcha ?? (config.TURNSTILE_SECRET_KEY ? turnstileVerifier(config.TURNSTILE_SECRET_KEY) : undefined), quoteRates, supabaseUrl: config.SUPABASE_URL });
   registerAdminProductRoutes(app, { database, auth, storage, supabaseUrl: config.SUPABASE_URL });
   registerProductPhotoRoutes(app, { database, auth, storage, supabaseUrl: config.SUPABASE_URL });
   registerProductRoutes(app, { database, supabaseUrl: config.SUPABASE_URL });
