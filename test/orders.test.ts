@@ -486,3 +486,40 @@ test('daily recap emails admins yesterday totals without buyer data and reports 
     assert.equal(failed.json().error.code,'MAIL_FAILED');
   } finally { mailFails=false; await jobs.close(); }
 });
+const settings = (body: unknown) => app.inject({method:'PATCH',url:'/v1/admin/checkout-settings',headers:{authorization:'Bearer admin'},payload:body as object,remoteAddress:ip()});
+test('shop settings default to the current behaviour, update partially and reject invalid values',async()=>{
+  const read = async () => (await app.inject({url:'/v1/admin/checkout-settings',headers:{authorization:'Bearer admin'}})).json();
+  assert.deepEqual(await read(),{enabled:true,maintenance:false,paymentWindowMinutes:60,uniqueCodeMax:99});
+  assert.deepEqual((await app.inject({url:'/v1/checkout-settings'})).json(),{enabled:true,maintenance:false,paymentMethod:'qris',paymentWindowSeconds:3600,uniqueCodeMax:99});
+  assert.deepEqual((await settings({maintenance:true})).json(),{enabled:true,maintenance:true,paymentWindowMinutes:60,uniqueCodeMax:99});
+  assert.deepEqual((await settings({paymentWindowMinutes:30,uniqueCodeMax:999})).json(),{enabled:true,maintenance:true,paymentWindowMinutes:30,uniqueCodeMax:999});
+  const publicSettings=(await app.inject({url:'/v1/checkout-settings'})).json();
+  assert.equal(publicSettings.paymentWindowSeconds,1800);assert.equal(publicSettings.uniqueCodeMax,999);assert.equal(publicSettings.maintenance,true);
+  for (const bad of [{},{paymentWindowMinutes:14},{paymentWindowMinutes:1441},{paymentWindowMinutes:30.5},{uniqueCodeMax:500},{maintenance:'ya'},{unknown:true}]) assert.equal((await settings(bad)).statusCode,400,JSON.stringify(bad));
+  assert.equal((await app.inject({method:'PATCH',url:'/v1/admin/checkout-settings',payload:{maintenance:false}})).statusCode,401);
+  assert.equal((await read()).maintenance,true);
+  await pg.exec('update public.shop_settings set maintenance_mode = false, payment_window_minutes = 60, unique_code_max = 99');
+});
+test('new orders use the configured payment window and unique code range',async()=>{
+  const place = async (index: number) => {
+    const body = input(); body.address.email = `buyer${index}@example.test`; body.address.whatsapp = `08123456${String(index).padStart(4,'0')}`;
+    const response = await create(body).response; assert.equal(response.statusCode,201,response.body); return response.json().order;
+  };
+  assert.equal((await settings({paymentWindowMinutes:30,uniqueCodeMax:99})).statusCode,200);
+  const narrow=await place(1);
+  assert.ok(Math.abs(Date.parse(narrow.expiresAt)-Date.parse(narrow.createdAt)-1800000)<1000);
+  assert.ok(narrow.uniqueCode>=1&&narrow.uniqueCode<=99);
+  assert.equal((await settings({paymentWindowMinutes:120,uniqueCodeMax:999})).statusCode,200);
+  const codes: number[] = [];
+  for (let index = 2; index < 10; index++) {
+    const order = await place(index); codes.push(order.uniqueCode);
+    assert.ok(Math.abs(Date.parse(order.expiresAt)-Date.parse(order.createdAt)-7200000)<1000);
+    assert.equal(order.total,26000+order.uniqueCode);
+  }
+  assert.ok(codes.every(code=>code>=1&&code<=999));
+  assert.ok(codes.some(code=>code>99),`expected a code above 99 in ${codes.join(',')}`);
+  assert.equal((await read(narrow.number,'0'.repeat(64))).statusCode,404);
+  const { rows } = await pg.query<{ expires_at: Date; created_at: Date }>('select expires_at, created_at from public.orders where order_number = $1',[narrow.number]);
+  assert.ok(Math.abs(rows[0].expires_at.getTime()-rows[0].created_at.getTime()-1800000)<1000);
+  await pg.exec('update public.shop_settings set payment_window_minutes = 60, unique_code_max = 99');
+});

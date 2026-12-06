@@ -50,7 +50,7 @@ export async function expireOrders(database: Database) {
     for (const row of rows) {
       await releaseStock(tx, row.id);
       await tx.query("update public.orders set status = 'expired' where id = $1", [row.id]);
-      await tx.query("insert into public.order_status_history (order_id, from_status, to_status, note) values ($1, 'awaiting_payment', 'expired', 'Batas pembayaran 1 jam telah lewat.')", [row.id]);
+      await tx.query("insert into public.order_status_history (order_id, from_status, to_status, note) values ($1, 'awaiting_payment', 'expired', 'Batas waktu pembayaran telah lewat.')", [row.id]);
     }
   });
 }
@@ -124,9 +124,11 @@ export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Dat
     return detail(tx, rows[0]);
   };
 
+  // Dibaca toko tiap kali beranda atau checkout dibuka; hanya berisi pengaturan yang memang untuk publik.
   app.get('/v1/checkout-settings', async () => {
-    const { rows } = await db().query<{ checkout_enabled: boolean }>('select checkout_enabled from public.shop_settings where id');
-    return { enabled: rows[0]?.checkout_enabled ?? false, paymentMethod: 'qris', paymentWindowSeconds: 3600 };
+    const { rows } = await db().query<{ checkout_enabled: boolean; maintenance_mode: boolean; payment_window_minutes: number; unique_code_max: number }>('select checkout_enabled, maintenance_mode, payment_window_minutes, unique_code_max from public.shop_settings where id');
+    const row = rows[0];
+    return { enabled: row?.checkout_enabled ?? false, maintenance: row?.maintenance_mode ?? false, paymentMethod: 'qris', paymentWindowSeconds: (row?.payment_window_minutes ?? 60) * 60, uniqueCodeMax: row?.unique_code_max ?? 99 };
   });
 
   // Snapshot desain dari browser: hanya PNG/JPEG/WebP asli (dicek dari byte awal) dan maksimal 150 KB. Gagal = pakai foto produk, pesanan tetap jalan.
@@ -196,8 +198,9 @@ export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Dat
           [input.address.email, input.address.whatsapp, client]);
           if (Number(pending[0].by_email) >= PENDING_LIMITS.email || Number(pending[0].by_whatsapp) >= PENDING_LIMITS.whatsapp || Number(pending[0].by_client) >= PENDING_LIMITS.client) throw tooMany();
           fresh = true;
-          const { rows: enabled } = await tx.query<{ checkout_enabled: boolean }>('select checkout_enabled from public.shop_settings where id for share');
+          const { rows: enabled } = await tx.query<{ checkout_enabled: boolean; payment_window_minutes: number; unique_code_max: number }>('select checkout_enabled, payment_window_minutes, unique_code_max from public.shop_settings where id for share');
           if (!enabled[0]?.checkout_enabled) throw new HttpError(503, 'CHECKOUT_CLOSED', 'Checkout belum dibuka.');
+          const { payment_window_minutes: windowMinutes, unique_code_max: codeMax } = enabled[0];
           const { rows: courier } = await tx.query('select code from public.shipping_couriers where code = $1 and active for share', [rate.courierCode]);
           if (!courier.length) throw new HttpError(422, 'SHIPPING_CHANGED', 'Ekspedisi sudah dinonaktifkan. Pilih ulang ekspedisi.');
           const { rows: products } = await tx.query<OrderProduct>(`select p.*, (select storage_path from public.product_assets where product_id = p.id and kind = 'image' order by sort_order, created_at limit 1) image_path
@@ -220,9 +223,9 @@ export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Dat
             throw new HttpError(409, 'PRICE_CHANGED', 'Harga atau berat produk berubah. Muat ulang keranjang dan pilih kembali ekspedisi.');
           }
           // Hanya total aktif yang harus unik; pembayaran yang sedang diverifikasi tetap memegang kode uniknya.
-          const { rows: codes } = await tx.query<{ code: number }>(`select code from generate_series(1, 99) code where not exists
+          const { rows: codes } = await tx.query<{ code: number }>(`select code from generate_series(1, $2::int) code where not exists
             (select 1 from public.orders where total = $1::bigint + code and status in ('awaiting_payment', 'payment_verification') and request_hash is not null)
-            order by random() limit 1`, [subtotal + rate.price]);
+            order by random() limit 1`, [subtotal + rate.price, codeMax]);
           if (!codes[0]) throw new HttpError(503, 'PAYMENT_CODE_BUSY', 'Kode pembayaran sedang penuh. Coba lagi sebentar.');
           const { rows: sequence } = await tx.query<{ date_code: string; last_number: number }>(`insert into public.order_daily_sequences (order_date, last_number)
             values ((clock_timestamp() at time zone 'Asia/Jakarta')::date, 1)
@@ -234,8 +237,8 @@ export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Dat
           const { rows: inserted } = await tx.query<OrderRow>(`insert into public.orders
             (order_number, token_hash, idempotency_key, request_hash, customer_name, whatsapp, email, client_hash, shipping_address, shipping_destination, shipping_location,
              status, subtotal, shipping_cost, courier, shipping_service, payment_unique_code, expires_at)
-            values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,'awaiting_payment',$12,$13,$14,$15,$16,clock_timestamp() + interval '1 hour') returning *`,
-          [number, hash, key, requestHash, input.address.name, input.address.whatsapp, input.address.email, client, address, JSON.stringify(destination), JSON.stringify(input.address.location ?? null), subtotal, rate.price, rate.courierCode, rate.service, codes[0].code]);
+            values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,'awaiting_payment',$12,$13,$14,$15,$16,clock_timestamp() + make_interval(mins => $17::int)) returning *`,
+          [number, hash, key, requestHash, input.address.name, input.address.whatsapp, input.address.email, client, address, JSON.stringify(destination), JSON.stringify(input.address.location ?? null), subtotal, rate.price, rate.courierCode, rate.service, codes[0].code, windowMinutes]);
           // Urutan kunci stok konsisten, termasuk bila varian yang sama dipilih dalam beberapa desain.
           const variants = new Map<string, { stock: number; product_id: string; sku: string }>();
           const ids = [...new Set(lines.flatMap(line => line.variantId ? [line.variantId] : []))].sort();
@@ -388,15 +391,24 @@ export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Dat
     await notify(input.status, { ...result.order, history: [] }, request, actor.database);
     return result;
   });
+  type SettingsRow = { checkout_enabled: boolean; maintenance_mode: boolean; payment_window_minutes: number; unique_code_max: number };
+  const toSettings = (row: SettingsRow) => ({ enabled: row.checkout_enabled, maintenance: row.maintenance_mode, paymentWindowMinutes: row.payment_window_minutes, uniqueCodeMax: row.unique_code_max });
   app.get('/v1/admin/checkout-settings', async request => {
     const actor = await requireAdmin(request);
-    const { rows } = await actor.database.query<{ checkout_enabled: boolean }>('select checkout_enabled from public.shop_settings where id');
-    return { enabled: rows[0]?.checkout_enabled ?? false };
+    const { rows } = await actor.database.query<SettingsRow>('select checkout_enabled, maintenance_mode, payment_window_minutes, unique_code_max from public.shop_settings where id');
+    return toSettings(rows[0]);
   });
+  // Perubahan hanya berlaku untuk pesanan baru; pesanan yang sudah dibuat memegang batas waktu dan kode uniknya sendiri.
   app.patch('/v1/admin/checkout-settings', async request => {
     const actor = await requireAdmin(request, 'owner');
-    const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(request.body);
-    await actor.database.query('update public.shop_settings set checkout_enabled = $1 where id', [enabled]);
-    return { enabled };
+    const input = z.object({
+      enabled: z.boolean().optional(), maintenance: z.boolean().optional(),
+      paymentWindowMinutes: z.number().int().min(15).max(1440).optional(), uniqueCodeMax: z.union([z.literal(99), z.literal(999)]).optional(),
+    }).strict().refine(value => Object.keys(value).length > 0).parse(request.body);
+    const { rows } = await actor.database.query<SettingsRow>(`update public.shop_settings set checkout_enabled = coalesce($1, checkout_enabled), maintenance_mode = coalesce($2, maintenance_mode),
+        payment_window_minutes = coalesce($3, payment_window_minutes), unique_code_max = coalesce($4, unique_code_max) where id
+      returning checkout_enabled, maintenance_mode, payment_window_minutes, unique_code_max`,
+    [input.enabled ?? null, input.maintenance ?? null, input.paymentWindowMinutes ?? null, input.uniqueCodeMax ?? null]);
+    return toSettings(rows[0]);
   });
 }
