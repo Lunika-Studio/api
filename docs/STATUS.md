@@ -69,11 +69,11 @@ Product/category/variant management, media uploads, shop settings UI, product de
 - Anti-abuse: penghitung `rate_limits` di DB, kunci klien dari IP asli (hanya dipercaya dengan `PROXY_SHARED_SECRET`), batas pesanan menunggu 3/email, 3/WhatsApp, 5/jaringan dengan advisory lock, anggaran RajaOngkir harian dipisah (pencarian vs tarif), Turnstile (`TURNSTILE_SECRET_KEY`, kosong = dilewati), nama dibatasi karakter, email pembeli maksimal 12 per alamat per hari.
 - Email (SMTP via nodemailer, `SMTP_*`, `MAIL_FROM`; `STORE_URL`, `DASHBOARD_URL`, `EMAIL_LOGO_URL`): HTML bermerek dengan kartu barang dan teks cadangan, semua teks pembeli di-escape, penerima BCC, tanpa token akses. Snapshot desain divalidasi dari byte awal (maks 150 KB) dan disimpan di bucket publik `order-previews`.
 - Local: typecheck, build, dan 123 tes lulus (gateway, captcha, mailer, dan storage tiruan; PGlite). `npm audit --omit=dev`: 0 kerentanan. Alur nyata terhadap Supabase dan SMTP Hostinger: PASS untuk pesanan, unggah bukti, snapshot, dan email masuk ke inbox admin dan pembeli.
-- NOT VERIFIED: kunci advisory lock di Postgres asli di bawah beban serempak (PGlite memproses transaksi berurutan), kunci Turnstile asli, kemampuan email lolos spam (SPF/DKIM/DMARC), dan pengaturan Supabase live (signup, RLS, kebijakan bucket). Lihat `SECURITY_REVIEW.md` dan `SECURITY_CHECKLIST.md` di folder induk.
+- NOT VERIFIED: kunci advisory lock di Postgres asli di bawah beban serempak (PGlite memproses transaksi berurutan), kunci Turnstile asli, kemampuan email lolos spam (SPF/DKIM/DMARC), dan pengaturan Supabase live (signup, RLS, kebijakan bucket). Lihat `SECURITY.md` di folder induk.
 
 ## Pembaruan konteks verifikasi — 2026-12-06
 
-Catatan NOT VERIFIED sebelumnya untuk Turnstile asli, kesamaan proxy secret, Supabase live, dan DNS telah ditindaklanjuti (lihat `../../SECURITY_CHECKLIST.md` dari folder dokumen ini). Pemilik mengonfirmasi Turnstile dev; proxy secret cocok; signup publik dimatikan, password minimum 10, RLS 15/15, bucket bukti privat, Redirect URLs tanpa wildcard; SPF/DKIM tersedia, DMARC masih p=none. Uji beban advisory lock di Postgres asli, pengaturan Production, retensi, dan kelolosan spam penuh tetap belum selesai. 123 tes adalah hasil verifikasi terakhir Claude, bukan uji ulang saat pembaruan docs.
+Catatan NOT VERIFIED sebelumnya untuk Turnstile asli, kesamaan proxy secret, Supabase live, dan DNS telah ditindaklanjuti (lihat `../../SECURITY.md` dari folder dokumen ini). Pemilik mengonfirmasi Turnstile dev; proxy secret cocok; signup publik dimatikan, password minimum 10, RLS 15/15, bucket bukti privat, Redirect URLs tanpa wildcard; SPF/DKIM tersedia, DMARC masih p=none. Uji beban advisory lock di Postgres asli, pengaturan Production, retensi, dan kelolosan spam penuh tetap belum selesai. 123 tes adalah hasil verifikasi terakhir Claude, bukan uji ulang saat pembaruan docs.
 
 ## Ringkasan beranda admin — 2026-12-06 (lokal, belum commit/push)
 
@@ -81,3 +81,15 @@ Catatan NOT VERIFIED sebelumnya untuk Turnstile asli, kesamaan proxy secret, Sup
 - Pendapatan tidak menyertakan ongkir/kode unik dan tidak menghitung pesanan cancelled; antrean awaiting_payment mengabaikan batas bayar yang sudah lewat. Endpoint tidak memerlukan migrasi baru.
 - PASS: typecheck, build, 126 tes API. Tiga tes baru mencakup 401/403/period invalid, toko kosong 7/30 hari, batas awal periode WIB, zero fill, revenue vs ongkir/kode unik, pembatalan, antrean sepanjang waktu dan expired tanpa mutasi. PGlite/gateway tiruan, bukan uji beban production.
 - PASS Chrome: admin asli membaca data dev melalui API lokal untuk beranda; tidak membuat atau mengubah pesanan dalam pemeriksaan ini. Endpoint belum tersedia di deployment sampai perubahan API didorong atas permintaan pemilik.
+
+## Sinkronisasi handoff setelah push — 2026-12-06
+
+Perubahan sesi ini sudah didorong ke development: API e89dc25, dashboard cac45a1, store 1c33718. Keterangan “belum commit/push” pada log sebelumnya adalah riwayat saat pengujian. Pemeriksaan sebelum push: typecheck/build ketiga repo dan 126 tes API lulus. Deployment dev terpicu, tetapi kesiapan deployment terakhir belum diperiksa. Dokumen keamanan gabungan ada di [SECURITY.md](../../SECURITY.md); checklist belum semuanya selesai. Pembaruan dokumen ini belum commit/push.
+
+## Domain store baru — 2026-12-06
+
+- Vercel store: dev.lunikastudio.com terhubung ke Preview branch development; lunikastudio.com terhubung ke Production tanpa redirect ke www. Kedua domain berstatus Valid Configuration dan HTTPS publik 200.
+- Hostinger DNS: CNAME dev ke ccc6cbe5f0c2cb0c.vercel-dns-017.com (TTL 300), A @ diubah dari 2.57.91.91 ke 216.198.79.1 (TTL 300), sesuai target project Vercel. MX, SPF, DKIM, DMARC dan record lain dipertahankan.
+- API env Vercel: STORE_URL Preview=https://dev.lunikastudio.com, Production=https://lunikastudio.com. API Preview e89dc25 di-redeploy dengan env terbaru, deployment EwuJAtHgH2AQ43SC9Tdakqg4NF7d Ready dan memakai alias dev-api. Env Production tersimpan untuk deployment berikutnya; tidak merilis aplikasi terbaru ke Production.
+- PASS Chrome: domain dev baru menampilkan katalog. Apex menampilkan deployment produksi lama (masih bertuliskan Lulika, katalog error), sehingga HTTPS 200 tidak berarti siap go-live. Domain store.lunikastudio.com tidak ditemukan pada daftar domain project. Domain dev-store lama masih alias untuk mempertahankan tautan/cookie pesanan lama selama transisi; belum dilepas.
+- Default STORE_URL pada source API, contoh env dan tes email disesuaikan; typecheck/build dan 126 tes lulus. Perubahan source/docs lokal belum commit/push. MAINTENANCE_MODE juga masih lokal, belum dipasang ke deployment.

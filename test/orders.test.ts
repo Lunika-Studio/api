@@ -352,7 +352,7 @@ test('emails come as branded HTML with a plain-text twin, escape buyer text, and
     assert.ok(mail.html!.includes('O&#39;Brien')||!mail.html!.includes('Siti'),'apostrophe is escaped');
   }
   assert.match(toAdmin.html!,/href="https:\/\/dev-dashboard\.lunikastudio\.com\/pesanan\/LN/);
-  assert.match(toBuyer.html!,/href="https:\/\/dev-store\.lunikastudio\.com\/pesanan\/LN/);
+  assert.match(toBuyer.html!,/href="https:\/\/dev\.lunikastudio\.com\/pesanan\/LN/);
 });
 test('email builders escape markup in every buyer-controlled field',()=>{
   const links={store:'https://s.example',dashboard:'https://d.example',logo:'https://s.example/logo.png'};

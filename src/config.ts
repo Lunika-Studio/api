@@ -24,7 +24,7 @@ const schema = z.object({
   // Cloudflare Turnstile (captcha di pembuatan pesanan). Tanpa secret, pemeriksaan captcha dilewati.
   TURNSTILE_SECRET_KEY: optionalValue,
   // Alamat dasar untuk tautan dan logo di email (ubah ke domain produksi saat go-live).
-  STORE_URL: z.url().default('https://dev-store.lunikastudio.com'),
+  STORE_URL: z.url().default('https://dev.lunikastudio.com'),
   DASHBOARD_URL: z.url().default('https://dev-dashboard.lunikastudio.com'),
   EMAIL_LOGO_URL: z.url().default('https://dev-dashboard.lunikastudio.com/brand/lunika-horizontal-header.png'),
   // Batas hit provider ongkir per hari (kuota gratis 100); lewat itu pencarian baru dilayani dari cache saja.
