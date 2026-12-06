@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
+import { createClientKey, consume } from '../src/abuse.js';
+import { turnstileVerifier } from '../src/captcha.js';
 import { buildApp } from '../src/build-app.js';
 import { readConfig } from '../src/config.js';
 import type { Database } from '../src/database.js';
@@ -27,6 +29,8 @@ const input = (): CreateOrderInput => ({
 });
 const create = (body: unknown = input(), key = randomUUID(), token = randomBytes(32).toString('hex')) => ({token,key,response:app.inject({method:'POST',url:'/v1/orders',headers:{'x-order-token':token,'idempotency-key':key},payload:body as object,remoteAddress:ip()})});
 const read = (number: string, token: string) => app.inject({url:`/v1/orders/${number}`,headers:{'x-order-token':token},remoteAddress:ip()});
+let captchaStrict = false;
+const captcha = { async verify(token: string | undefined) { if (!captchaStrict || token === 'good') return 'ok' as const; if (token === 'down') return 'unavailable' as const; return 'failed' as const; } };
 const sent: { to: string[]; subject: string; text: string }[] = [];
 let mailFails = false;
 const mailer = { async send(message: { to: string[]; subject: string; text: string }) { if (mailFails) throw new Error('smtp down'); sent.push(message); } };
@@ -54,7 +58,7 @@ before(async () => {
   for (const file of (await readdir(dir)).filter(name=>name.endsWith('.sql')).sort()) await pg.exec(await readFile(new URL(file,dir),'utf8'));
   await pg.query("insert into auth.users(id,email) values ($1,'admin@example.test')",[adminId]);
   await pg.query("insert into public.admin_users(user_id,role) values ($1,'owner')",[adminId]);
-  app = await buildApp(readConfig({NODE_ENV:'test',SHIPPING_ORIGIN_ID:'17',SUPABASE_URL:'https://example.supabase.co'}), {database,auth,shipping,storage,mailer,logger:false});
+  app = await buildApp(readConfig({NODE_ENV:'test',SHIPPING_ORIGIN_ID:'17',SUPABASE_URL:'https://example.supabase.co'}), {database,auth,shipping,storage,mailer,captcha,logger:false});
 });
 after(async()=>{await app.close();await pg.close();});
 beforeEach(async()=>{
@@ -134,7 +138,7 @@ test('admin cancellation restores stock and requires a reason',async()=>{
 });
 test('all 99 active unique totals are reserved, expired ones free their slots',async()=>{
   await pg.query(`insert into public.orders(order_number,token_hash,idempotency_key,request_hash,customer_name,whatsapp,shipping_address,status,subtotal,shipping_cost,payment_unique_code)
-    select 'LN-'||lpad(to_hex(code),12,'0'),lpad(to_hex(code),64,'0'),gen_random_uuid(),repeat('a',64),'Fixture','081234567890','Alamat fixture untuk test','awaiting_payment',16000,10000,code from generate_series(1,99) code`);
+    select 'LN-'||lpad(to_hex(code),12,'0'),lpad(to_hex(code),64,'0'),gen_random_uuid(),repeat('a',64),'Fixture','0812'||lpad(code::text,8,'0'),'Alamat fixture untuk test','awaiting_payment',16000,10000,code from generate_series(1,99) code`);
   const full=await create().response;assert.equal(full.json().error.code,'PAYMENT_CODE_BUSY');
   await pg.exec("update public.orders set expires_at=clock_timestamp()-interval '1 second'");
   assert.equal((await create().response).statusCode,201);
@@ -205,12 +209,12 @@ test('emails go to the buyer on each status change and to admins on new orders a
   sent.length=0;
   const c=create();const {order}=(await c.response).json();
   assert.equal(order.email,'pembeli@example.test');
-  assert.deepEqual(sent.map(m=>m.to),[['pembeli@example.test'],['admin@example.test']]);
-  assert.match(sent[0].subject,new RegExp(order.number));assert.ok(sent[0].text.includes('Rp 26.'));
-  assert.ok(!sent[0].text.includes(c.token),'token must never be emailed');
+  assert.deepEqual(sent.map(m=>m.to),[['admin@example.test']],'a new order alone never emails the typed address');
   sent.length=0;
   await submit(order.number,c.token);
   assert.deepEqual(sent.map(m=>m.to),[['pembeli@example.test'],['admin@example.test']]);
+  assert.match(sent[0].subject,new RegExp(order.number));assert.ok(sent[0].text.includes('Rp 26.'));
+  assert.ok(!sent[0].text.includes(c.token),'token must never be emailed');
   sent.length=0;
   await transition(order.number,{status:'in_production'});
   await transition(order.number,{status:'shipped',trackingNumber:'RESI123'});
@@ -228,4 +232,72 @@ test('a mail outage never blocks orders, and bad or missing emails are refused',
     const body=input() as unknown as {address:Record<string,unknown>};if(email===undefined)delete body.address.email;else body.address.email=email;
     assert.equal((await create(body).response).statusCode,400,String(email));
   }
+});
+
+const withContact=(email:string,whatsapp:string)=>{const body=input();body.address.email=email;body.address.whatsapp=whatsapp;return body;};
+const makeFrom=(remote:string)=>(body:object)=>app.inject({method:'POST',url:'/v1/orders',headers:{'x-order-token':randomBytes(32).toString('hex'),'idempotency-key':randomUUID()},payload:body,remoteAddress:remote});
+test('pending orders are capped per email, and expired ones free the cap',async()=>{
+  await pg.exec('truncate public.rate_limits');
+  const make=makeFrom('10.77.0.1');
+  for(let i=0;i<3;i+=1)assert.equal((await make(withContact('sama@example.test',`08120000000${i}`))).statusCode,201,`email ${i}`);
+  const byEmail=await make(withContact('SAMA@example.test','081200000009'));
+  assert.equal(byEmail.statusCode,429);assert.equal(byEmail.json().error.code,'TOO_MANY_PENDING_ORDERS');
+  await pg.exec("update public.orders set expires_at=clock_timestamp()-interval '1 second'");
+  assert.equal((await make(withContact('sama@example.test','081200000013'))).statusCode,201,'expired orders free the caps');
+});
+test('pending orders are capped at five per network across different contacts',async()=>{
+  await pg.exec('truncate public.rate_limits');
+  const make=makeFrom('10.77.0.2');
+  for(let i=0;i<5;i+=1)assert.equal((await make(withContact(`n${i}@example.test`,`08121000000${i}`))).statusCode,201,`network ${i}`);
+  const blocked=await make(withContact('n9@example.test','081210000099'));
+  assert.equal(blocked.statusCode,429);assert.equal(blocked.json().error.code,'TOO_MANY_PENDING_ORDERS');
+  assert.equal((await makeFrom('10.77.0.3')(withContact('n9@example.test','081210000099'))).statusCode,201,'another network is unaffected');
+});
+test('whatsapp numbers are capped across different emails and networks',async()=>{
+  for(let i=0;i<3;i+=1)assert.equal((await create(withContact(`a${i}@example.test`,'081299999999')).response).statusCode,201);
+  const blocked=await create(withContact('a9@example.test','081299999999')).response;
+  assert.equal(blocked.json().error.code,'TOO_MANY_PENDING_ORDERS');
+});
+test('the real client address is only trusted with the shared secret, and is stored only as a hash',async()=>{
+  const key=createClientKey('x'.repeat(24));
+  const fake=(headers:Record<string,string>,ip='10.0.0.1')=>({ip,headers} as unknown as import('fastify').FastifyRequest);
+  const direct=key(fake({}));
+  assert.equal(key(fake({'x-lunika-client-ip':'203.0.113.9'})),direct,'no secret: header ignored');
+  assert.equal(key(fake({'x-lunika-proxy-secret':'salah'.padEnd(24,'x'),'x-lunika-client-ip':'203.0.113.9'})),direct,'wrong secret: header ignored');
+  const a=key(fake({'x-lunika-proxy-secret':'x'.repeat(24),'x-lunika-client-ip':'203.0.113.9'}));
+  const b=key(fake({'x-lunika-proxy-secret':'x'.repeat(24),'x-lunika-client-ip':'203.0.113.10'}));
+  assert.notEqual(a,direct);assert.notEqual(a,b);
+  assert.equal(key(fake({'x-lunika-proxy-secret':'x'.repeat(24),'x-lunika-client-ip':'bukan-ip'})),direct,'invalid address ignored');
+  assert.match(a,/^[0-9a-f]{32}$/);assert.ok(!a.includes('203'));
+});
+test('the usage counter allows up to the limit per window and then refuses',async()=>{
+  await pg.exec('truncate public.rate_limits');
+  const results=[];for(let i=0;i<4;i+=1)results.push((await consume(database,'tes',3,600)).allowed);
+  assert.deepEqual(results,[true,true,true,false]);
+  assert.equal((await consume(database,'lain',3,600)).allowed,true);
+});
+
+test('creating an order needs a valid captcha token, but retrying a finished order does not',async()=>{
+  captchaStrict=true;
+  try{
+    const token=randomBytes(32).toString('hex');const key=randomUUID();
+    const send=(captchaToken?:string)=>app.inject({method:'POST',url:'/v1/orders',headers:{'x-order-token':token,'idempotency-key':key,...(captchaToken?{'x-turnstile-token':captchaToken}:{})},payload:input(),remoteAddress:ip()});
+    assert.equal((await send()).json().error.code,'CAPTCHA_FAILED');
+    assert.equal((await send('palsu')).statusCode,403);
+    const down=await send('down');assert.equal(down.statusCode,503);assert.equal(down.json().error.code,'CAPTCHA_UNAVAILABLE');
+    assert.equal(Number((await pg.query<{count:string}>('select count(*) from public.orders')).rows[0].count),0,'nothing is created without a valid token');
+    const created=await send('good');assert.equal(created.statusCode,201,created.body);
+    const retry=await send();assert.equal(retry.statusCode,200,'the finished order is returned without a fresh token');
+    assert.equal(retry.json().order.number,created.json().order.number);
+  }finally{captchaStrict=false;}
+});
+test('the Turnstile verifier treats missing tokens, rejections and outages differently',async()=>{
+  let calls=0;let body:URLSearchParams|undefined;
+  const make=(reply:()=>Promise<Response>)=>turnstileVerifier('rahasia',(async(_url:unknown,init?:RequestInit)=>{calls+=1;body=init?.body as URLSearchParams;return reply();}) as typeof fetch);
+  assert.equal(await make(async()=>Response.json({success:true})).verify(undefined,'1.2.3.4'),'failed');assert.equal(calls,0,'no network call without a token');
+  assert.equal(await make(async()=>Response.json({success:true})).verify('t','1.2.3.4'),'ok');
+  assert.equal(body?.get('secret'),'rahasia');assert.equal(body?.get('response'),'t');assert.equal(body?.get('remoteip'),'1.2.3.4');
+  assert.equal(await make(async()=>Response.json({success:false})).verify('t','1.2.3.4'),'failed');
+  assert.equal(await make(async()=>new Response('x',{status:500})).verify('t','1.2.3.4'),'unavailable');
+  assert.equal(await make(async()=>{throw new Error('offline');}).verify('t','1.2.3.4'),'unavailable');
 });

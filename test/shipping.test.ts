@@ -6,6 +6,7 @@ import { buildApp } from '../src/build-app.js';
 import { readConfig } from '../src/config.js';
 import type { ShippingDestination, ShippingRate } from '../src/contracts/index.js';
 import type { Database } from '../src/database.js';
+import { consume, createClientKey } from '../src/abuse.js';
 import { komerceShippingGateway, ShippingGatewayError, type ShippingGateway } from '../src/shipping-gateway.js';
 
 const pglite = new PGlite();
@@ -54,14 +55,14 @@ before(async () => {
     create schema storage;
     create table storage.buckets (id text primary key, name text not null, public boolean not null, file_size_limit bigint, allowed_mime_types text[]);
   `);
-  for (const name of ['202612050001_initial.sql', '202612050002_admin_roles.sql', '202612060001_product_fields.sql', '202612060002_filaments.sql', '202612060003_shipping_cache.sql', '202612060004_shipping_couriers.sql']) {
+  for (const name of ['202612050001_initial.sql', '202612050002_admin_roles.sql', '202612060001_product_fields.sql', '202612060002_filaments.sql', '202612060003_shipping_cache.sql', '202612060004_shipping_couriers.sql', '202612060006_order_email.sql', '202612060007_abuse_limits.sql']) {
     await pglite.exec(await readFile(new URL(`../supabase/migrations/${name}`, import.meta.url), 'utf8'));
   }
   app = await buildApp(config, { logger: false, database, shipping: gateway });
 });
 after(async () => { await app.close(); await pglite.close(); });
 beforeEach(async () => {
-  await pglite.exec('truncate public.shipping_cache; truncate public.products cascade;');
+  await pglite.exec('truncate public.shipping_cache; truncate public.rate_limits; truncate public.products cascade;');
   await pglite.query("insert into public.products (name, slug, price, active, weight_gram) values ('Clicker', 'clicker', 20000, true, 150), ('Berat Kosong', 'tanpa-berat', 5000, true, null), ('Draf', 'draf', 5000, false, 100)");
   await pglite.exec("update public.shipping_couriers set active = code in ('jne', 'jnt')");
   Object.assign(calls, { search: 0, calculate: 0, lastWeight: 0, lastCouriers: '' });
@@ -259,4 +260,27 @@ test('komerce gateway drops cargo, trucking and document services that do not fi
   ] })) as unknown as typeof fetch;
   const result = await komerceShippingGateway('k', fakeFetch).calculate({ originId: 1, destinationId: 2, weightGram: 1000, couriers: 'jne:anteraja:lion:sicepat' });
   assert.deepEqual(result.map(r => `${r.courierCode} ${r.service}`), ['jne REG', 'anteraja REG', 'lion REGPACK', 'sicepat BEST', 'sicepat HALU']);
+});
+
+test('the daily provider budget stops new lookups but cached and stale answers keep working', async () => {
+  assert.equal((await search('jatiasih')).statusCode, 200);
+  assert.equal(calls.search, 1);
+  for (let i = 0; i < config.PROVIDER_DAILY_BUDGET; i += 1) await consume(database, 'provider-hits', config.PROVIDER_DAILY_BUDGET, 86400, 7 * 3600);
+  const fresh = await search('jatiasih');
+  assert.equal(fresh.statusCode, 200);
+  const blocked = await search('kata baru');
+  assert.equal(blocked.statusCode, 503);
+  assert.equal(blocked.json().error.code, 'SHIPPING_BUDGET');
+  assert.equal(calls.search, 1, 'the provider was not called once the budget ran out');
+  await pglite.query("update public.shipping_cache set fetched_at = now() - interval '31 days'");
+  assert.equal((await search('jatiasih')).statusCode, 200, 'expired cache is served instead of spending the budget');
+  assert.equal(calls.search, 1);
+});
+test('one client cannot search endlessly: 40 database-backed lookups per ten minutes', async () => {
+  const client = createClientKey()({ ip: '10.99.0.2', headers: {} } as unknown as import('fastify').FastifyRequest);
+  for (let i = 0; i < 40; i += 1) await consume(database, `search:${client}`, 40, 600);
+  const blocked = await app.inject({ url: '/v1/shipping/destinations?search=jatiasih', remoteAddress: '10.99.0.2' });
+  assert.equal(blocked.statusCode, 429);
+  assert.equal(blocked.json().error.code, 'RATE_LIMITED');
+  assert.equal((await app.inject({ url: '/v1/shipping/destinations?search=jatiasih', remoteAddress: '10.99.0.3' })).statusCode, 200, 'another client is unaffected');
 });

@@ -11,6 +11,8 @@ import { createAdminGuard } from './admin-auth.js';
 import { publicProductUrl } from './products.js';
 import { adminMail, buyerMail, type OrderMailEvent } from './order-emails.js';
 import type { MailGateway } from './mailer.js';
+import { consume } from './abuse.js';
+import type { CaptchaVerifier } from './captcha.js';
 import { PAYMENT_PROOF_BUCKET, StorageGatewayError, type StorageGateway } from './storage-gateway.js';
 
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -21,6 +23,9 @@ const tokenHash = (request: FastifyRequest) => {
   if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) throw new HttpError(401, 'ORDER_ACCESS_REQUIRED', 'Akses pesanan tidak tersedia di perangkat ini.');
   return sha(token);
 };
+// Batas pesanan yang masih menunggu pembayaran (belum kedaluwarsa): mencegah bot menguras kode unik dan mengunci stok.
+const PENDING_LIMITS = { email: 3, whatsapp: 3, client: 5 };
+const tooMany = () => new HttpError(429, 'TOO_MANY_PENDING_ORDERS', 'Masih ada beberapa pesananmu yang menunggu pembayaran. Selesaikan atau tunggu batas bayarnya habis sebelum membuat pesanan baru.');
 const notFound = () => new HttpError(404, 'ORDER_NOT_FOUND', 'Pesanan tidak ditemukan atau aksesnya tidak sesuai.');
 
 interface OrderRow {
@@ -64,7 +69,7 @@ async function detail(tx: Queryable, row: OrderRow, admin = false): Promise<Orde
   };
 }
 
-export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Database; auth?: AuthGateway; storage?: StorageGateway; mailer?: MailGateway; supabaseUrl?: string; quoteRates: (input: ShippingRatesInput) => Promise<ShippingRateList> }) {
+export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Database; auth?: AuthGateway; storage?: StorageGateway; mailer?: MailGateway; clientKey: (request: FastifyRequest) => string; clientIp: (request: FastifyRequest) => string; captcha?: CaptchaVerifier; supabaseUrl?: string; quoteRates: (input: ShippingRatesInput) => Promise<ShippingRateList> }) {
   const requireAdmin = createAdminGuard(deps);
   const db = () => {
     if (!deps.database) throw new HttpError(503, 'ORDER_UNAVAILABLE', 'Pesanan belum tersedia. Coba lagi sebentar.');
@@ -92,8 +97,12 @@ export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Dat
   };
   const notify = async (event: OrderMailEvent, order: OrderDetail, request: FastifyRequest, database: Database) => {
     if (!deps.mailer) return;
-    if (order.email) await sendMail([order.email], buyerMail(event, order), request);
-    if (event === 'created' || event === 'proof') await sendMail(await adminEmails(database).catch(() => []), adminMail(event, order), request);
+    // Pembeli baru diberi email setelah ada bukti bayar: pesanan tanpa bukti tidak memicu email ke alamat yang diketik orang.
+    if (order.email && event !== 'created') await sendMail([order.email], buyerMail(event, order), request);
+    if (event !== 'created' && event !== 'proof') return;
+    // Batas email ke admin per jam supaya inbox tidak banjir saat ada serangan.
+    const { allowed } = await consume(database, `mail-admin:${event}`, 30, 3600).catch(() => ({ allowed: false }));
+    if (allowed) await sendMail(await adminEmails(database).catch(() => []), adminMail(event, order), request);
   };
   const access = async (tx: Queryable, number: string, hash: string) => {
     const { rows } = await tx.query<OrderRow>('select * from public.orders where order_number = $1 and token_hash = $2 for update', [number, hash]);
@@ -118,11 +127,20 @@ export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Dat
     const hash = tokenHash(request);
     const requestHash = sha(JSON.stringify(input));
     const database = db();
+    const client = deps.clientKey(request);
+    if (!(await consume(database, `order-create:${client}`, 10, 600)).allowed) throw new HttpError(429, 'RATE_LIMITED', 'Terlalu banyak percobaan membuat pesanan. Tunggu beberapa menit lalu coba lagi.');
     await expireOrders(database);
     const existing = await database.transaction(tx => previous(tx, key, hash, requestHash));
     if (existing) return { order: existing };
     const { rows: settings } = await database.query<{ checkout_enabled: boolean }>('select checkout_enabled from public.shop_settings where id');
     if (!settings[0]?.checkout_enabled) throw new HttpError(503, 'CHECKOUT_CLOSED', 'Checkout belum dibuka. Silakan coba lagi nanti.');
+    // Token Turnstile hanya dipakai sekali, jadi pengulangan permintaan yang sama (idempotent) sudah dijawab di atas tanpa token baru.
+    if (deps.captcha) {
+      const captcha = request.headers['x-turnstile-token'];
+      const result = await deps.captcha.verify(typeof captcha === 'string' ? captcha : undefined, deps.clientIp(request));
+      if (result === 'unavailable') throw new HttpError(503, 'CAPTCHA_UNAVAILABLE', 'Verifikasi keamanan belum bisa dilakukan. Coba lagi sebentar.');
+      if (result === 'failed') throw new HttpError(403, 'CAPTCHA_FAILED', 'Verifikasi keamanan gagal atau kedaluwarsa. Muat ulang halaman lalu coba lagi.');
+    }
     const { rows: destinations } = await database.query<{ payload: ShippingDestination[] }>(`select payload from public.shipping_cache
       where key like 'dest:%' and payload @> $1::jsonb and fetched_at > now() - interval '30 days' order by fetched_at desc limit 1`, [JSON.stringify([{ id: input.address.destination.id }])]);
     const destination = destinations[0]?.payload.find(item => item.id === input.address.destination.id);
@@ -138,6 +156,11 @@ export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Dat
         const order = await database.transaction(async tx => {
           const replay = await previous(tx, key, hash, requestHash);
           if (replay) return replay;
+          const { rows: pending } = await tx.query<{ by_email: string; by_whatsapp: string; by_client: string }>(`select
+              count(*) filter (where lower(email) = $1) by_email, count(*) filter (where whatsapp = $2) by_whatsapp, count(*) filter (where client_hash = $3) by_client
+            from public.orders where status = 'awaiting_payment' and expires_at > clock_timestamp() and request_hash is not null`,
+          [input.address.email, input.address.whatsapp, client]);
+          if (Number(pending[0].by_email) >= PENDING_LIMITS.email || Number(pending[0].by_whatsapp) >= PENDING_LIMITS.whatsapp || Number(pending[0].by_client) >= PENDING_LIMITS.client) throw tooMany();
           fresh = true;
           const { rows: enabled } = await tx.query<{ checkout_enabled: boolean }>('select checkout_enabled from public.shop_settings where id for share');
           if (!enabled[0]?.checkout_enabled) throw new HttpError(503, 'CHECKOUT_CLOSED', 'Checkout belum dibuka.');
@@ -175,10 +198,10 @@ export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Dat
           const number = `LN${randomCode}${sequence[0].date_code}${String(sequence[0].last_number).padStart(3, '0')}`;
           const address = [input.address.street, destination.label].join(', ');
           const { rows: inserted } = await tx.query<OrderRow>(`insert into public.orders
-            (order_number, token_hash, idempotency_key, request_hash, customer_name, whatsapp, email, shipping_address, shipping_destination, shipping_location,
+            (order_number, token_hash, idempotency_key, request_hash, customer_name, whatsapp, email, client_hash, shipping_address, shipping_destination, shipping_location,
              status, subtotal, shipping_cost, courier, shipping_service, payment_unique_code, expires_at)
-            values ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,'awaiting_payment',$11,$12,$13,$14,$15,clock_timestamp() + interval '1 hour') returning *`,
-          [number, hash, key, requestHash, input.address.name, input.address.whatsapp, input.address.email, address, JSON.stringify(destination), JSON.stringify(input.address.location ?? null), subtotal, rate.price, rate.courierCode, rate.service, codes[0].code]);
+            values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,'awaiting_payment',$12,$13,$14,$15,$16,clock_timestamp() + interval '1 hour') returning *`,
+          [number, hash, key, requestHash, input.address.name, input.address.whatsapp, input.address.email, client, address, JSON.stringify(destination), JSON.stringify(input.address.location ?? null), subtotal, rate.price, rate.courierCode, rate.service, codes[0].code]);
           // Urutan kunci stok konsisten, termasuk bila varian yang sama dipilih dalam beberapa desain.
           const variants = new Map<string, { stock: number; product_id: string; sku: string }>();
           const ids = [...new Set(lines.flatMap(line => line.variantId ? [line.variantId] : []))].sort();

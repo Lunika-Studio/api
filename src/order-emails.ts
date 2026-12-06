@@ -19,7 +19,7 @@ export function buyerMail(event: OrderMailEvent, order: OrderDetail): Omit<MailM
     };
   }
   if (event === 'proof') {
-    return { subject: `Bukti pembayaran ${order.number} diterima`, text: `${head}Bukti pembayaranmu sudah kami terima dan sedang diperiksa admin. Kami kabari lagi setelah pembayaran dikonfirmasi.\n\n${ref}${signature}` };
+    return { subject: `Pesanan ${order.number} diterima, pembayaran diperiksa`, text: `${head}Pesanan dan bukti pembayaranmu sudah kami terima. Admin sedang memeriksa pembayaran; kami kabari lagi setelah dikonfirmasi.\n\n${ref}\nTotal pembayaran: ${rupiah(order.total)}\n\n${itemLines(order)}${signature}` };
   }
   if (event === 'in_production') {
     return { subject: `Pembayaran ${order.number} dikonfirmasi, pesananmu dikerjakan`, text: `${head}Pembayaran sudah dikonfirmasi. Pesananmu masuk proses pengerjaan.\n\n${ref}\n\n${itemLines(order)}${signature}` };

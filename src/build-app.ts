@@ -16,6 +16,8 @@ import { registerAdminRoutes } from './admin-users.js';
 import { registerCategoryRoutes } from './admin-categories.js';
 import { registerAdminProductRoutes } from './admin-products.js';
 import { registerProductPhotoRoutes } from './admin-product-photos.js';
+import { createClientIp, createClientKey } from './abuse.js';
+import { turnstileVerifier, type CaptchaVerifier } from './captcha.js';
 import { smtpMailGateway, type MailGateway } from './mailer.js';
 import { supabaseStorageGateway, type StorageGateway } from './storage-gateway.js';
 import { komerceShippingGateway, type ShippingGateway } from './shipping-gateway.js';
@@ -25,7 +27,7 @@ import { registerAdminShippingRoutes } from './admin-shipping.js';
 import { registerFilamentRoutes } from './filaments.js';
 import { availabilitySql, publicProductUrl, registerProductRoutes } from './products.js';
 
-export async function buildApp(config: Config, options: { database?: Database; auth?: AuthGateway; storage?: StorageGateway; mailer?: MailGateway; shipping?: ShippingGateway; logger?: boolean; factory?: typeof Fastify } = {}) {
+export async function buildApp(config: Config, options: { database?: Database; auth?: AuthGateway; storage?: StorageGateway; mailer?: MailGateway; captcha?: CaptchaVerifier; shipping?: ShippingGateway; logger?: boolean; factory?: typeof Fastify } = {}) {
   const app = (options.factory ?? Fastify)({
     logger: options.logger === false ? false : {
       level: 'info',
@@ -45,7 +47,9 @@ export async function buildApp(config: Config, options: { database?: Database; a
 
   await app.register(cors, { origin: config.CORS_ORIGINS.split(',').map(origin => origin.trim()).filter(Boolean), methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'], allowedHeaders: ['Content-Type', 'Authorization', 'X-Order-Token', 'Idempotency-Key'] });
   await app.register(helmet);
-  await app.register(rateLimit, { max: 120, timeWindow: '1 minute' });
+  const clientKey = createClientKey(config.PROXY_SHARED_SECRET);
+  const clientIp = createClientIp(config.PROXY_SHARED_SECRET);
+  await app.register(rateLimit, { max: 120, timeWindow: '1 minute', keyGenerator: clientKey });
   app.addHook('onClose', async () => { await ownedPool?.end(); });
   app.addHook('onSend', async (_request, reply) => { reply.header('Cache-Control', 'no-store'); });
 
@@ -106,8 +110,8 @@ export async function buildApp(config: Config, options: { database?: Database; a
   registerCategoryRoutes(app, { database, auth });
   registerFilamentRoutes(app, { database, auth });
   registerAdminShippingRoutes(app, { database, auth });
-  const { quoteRates } = registerShippingRoutes(app, { database, gateway: shipping, originId: config.SHIPPING_ORIGIN_ID, cacheMs: config.SHIPPING_CACHE_HOURS * 60 * 60 * 1000 });
-  registerOrderRoutes(app, { database, auth, storage, mailer: options.mailer ?? smtpMailGateway(config), quoteRates, supabaseUrl: config.SUPABASE_URL });
+  const { quoteRates } = registerShippingRoutes(app, { database, gateway: shipping, originId: config.SHIPPING_ORIGIN_ID, clientKey, dailyBudget: config.PROVIDER_DAILY_BUDGET, cacheMs: config.SHIPPING_CACHE_HOURS * 60 * 60 * 1000 });
+  registerOrderRoutes(app, { database, auth, storage, mailer: options.mailer ?? smtpMailGateway(config), clientKey, clientIp, captcha: options.captcha ?? (config.TURNSTILE_SECRET_KEY ? turnstileVerifier(config.TURNSTILE_SECRET_KEY) : undefined), quoteRates, supabaseUrl: config.SUPABASE_URL });
   registerAdminProductRoutes(app, { database, auth, storage, supabaseUrl: config.SUPABASE_URL });
   registerProductPhotoRoutes(app, { database, auth, storage, supabaseUrl: config.SUPABASE_URL });
   registerProductRoutes(app, { database, supabaseUrl: config.SUPABASE_URL });

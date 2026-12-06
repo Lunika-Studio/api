@@ -19,6 +19,12 @@ const schema = z.object({
   SMTP_USER: optionalValue,
   SMTP_PASSWORD: optionalValue,
   MAIL_FROM: z.preprocess(value => value === '' ? undefined : value, z.email().optional()),
+  // Secret bersama dengan proxy store agar IP asli pembeli dipercaya untuk pembatasan pemakaian.
+  PROXY_SHARED_SECRET: z.preprocess(value => value === '' ? undefined : value, z.string().min(16).optional()),
+  // Cloudflare Turnstile (captcha di pembuatan pesanan). Tanpa secret, pemeriksaan captcha dilewati.
+  TURNSTILE_SECRET_KEY: optionalValue,
+  // Batas hit provider ongkir per hari (kuota gratis 100); lewat itu pencarian baru dilayani dari cache saja.
+  PROVIDER_DAILY_BUDGET: z.coerce.number().int().min(1).max(100000).default(80),
   SHIPPING_CACHE_HOURS: z.coerce.number().int().min(1).max(168).default(24),
 });
 export type Config = z.infer<typeof schema>;

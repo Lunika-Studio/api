@@ -7,6 +7,8 @@ import type { Database } from './database.js';
 import { HttpError } from './errors.js';
 import { ShippingGatewayError, type ShippingGateway } from './shipping-gateway.js';
 import { z } from 'zod';
+import type { FastifyRequest } from 'fastify';
+import { consume } from './abuse.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 // Lokasi tujuan hampir tidak pernah berubah, jadi hasil pencarian boleh disimpan lama.
@@ -25,8 +27,13 @@ interface Cached<T> { payload: T; fetchedAt: Date; stale: boolean }
 const unavailable = () => new HttpError(503, 'SHIPPING_UNAVAILABLE', 'Ongkir belum bisa dihitung sekarang. Coba lagi sebentar.');
 
 export function registerShippingRoutes(app: FastifyInstance, deps: {
-  database?: Database; gateway?: ShippingGateway; originId?: number; cacheMs: number;
+  database?: Database; gateway?: ShippingGateway; originId?: number; cacheMs: number; clientKey: (request: FastifyRequest) => string; dailyBudget: number;
 }) {
+  // Batas per pembeli (IP asli lewat proxy store) yang bertahan lintas instance: 40 per 10 menit untuk tiap jenis permintaan.
+  const limitClient = async (database: Database, scope: string, request: FastifyRequest, max: number) => {
+    const { allowed } = await consume(database, `${scope}:${deps.clientKey(request)}`, max, 600);
+    if (!allowed) throw new HttpError(429, 'RATE_LIMITED', 'Terlalu banyak permintaan. Tunggu beberapa menit lalu coba lagi.');
+  };
   // Satu panggilan ke provider per kunci pada satu waktu: pembeli yang membuka bersamaan berbagi hasilnya.
   const inflight = new Map<string, Promise<unknown>>();
 
@@ -40,8 +47,17 @@ export function registerShippingRoutes(app: FastifyInstance, deps: {
     const previous = rows[0] && parsed?.success ? { payload: parsed.data, fetchedAt: new Date(rows[0].fetched_at) } : null;
     if (previous && Date.now() - previous.fetchedAt.getTime() < ttlMs) return { ...previous, stale: false };
     try {
-      const pending = inflight.get(key) ?? fetcher().finally(() => inflight.delete(key));
-      inflight.set(key, pending);
+      let pending = inflight.get(key);
+      if (!pending) {
+        // Anggaran harian (hari WIB) hanya dihitung untuk panggilan sungguhan ke provider, bukan untuk hasil cache.
+        const budget = await consume(database, 'provider-hits', deps.dailyBudget, 86400, 7 * 3600);
+        if (!budget.allowed) {
+          if (previous) return { ...previous, stale: true };
+          throw new HttpError(503, 'SHIPPING_BUDGET', 'Pencarian dan hitung ongkir sedang dibatasi hari ini. Coba lagi besok atau hubungi toko.');
+        }
+        pending = fetcher().finally(() => inflight.delete(key));
+        inflight.set(key, pending);
+      }
       const payload = await pending as T;
       // Hasil kosong tidak disimpan: bisa jadi gangguan sesaat di sisi provider.
       const empty = Array.isArray(payload) && payload.length === 0;
@@ -59,6 +75,7 @@ export function registerShippingRoutes(app: FastifyInstance, deps: {
   app.get('/v1/shipping/destinations', rateLimit(30), async (request): Promise<ShippingDestinationList> => {
     const { search } = shippingDestinationQuerySchema.parse(request.query);
     if (!deps.database || !deps.gateway) throw unavailable();
+    await limitClient(deps.database, 'search', request, 40);
     const gateway = deps.gateway;
     const key = `dest:${search.toLowerCase().replace(/\s+/g, ' ')}`;
     const result = await cached<ShippingDestination[]>(deps.database, key, DESTINATION_TTL_MS, destinationListSchema, () => gateway.searchDestinations(search));
@@ -95,6 +112,10 @@ export function registerShippingRoutes(app: FastifyInstance, deps: {
     const rates = [...result.payload].sort((a, b) => a.price - b.price || a.courierName.localeCompare(b.courierName));
     return { rates, weightGram, updatedAt: result.fetchedAt.toISOString(), stale: result.stale };
   }
-  app.post('/v1/shipping/rates', rateLimit(20), async request => quoteRates(shippingRatesBodySchema.parse(request.body)));
+  app.post('/v1/shipping/rates', rateLimit(20), async request => {
+    const input = shippingRatesBodySchema.parse(request.body);
+    if (deps.database) await limitClient(deps.database, 'rates', request, 40);
+    return quoteRates(input);
+  });
   return { quoteRates };
 }
