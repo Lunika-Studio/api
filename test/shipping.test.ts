@@ -265,7 +265,8 @@ test('komerce gateway drops cargo, trucking and document services that do not fi
 test('the daily provider budget stops new lookups but cached and stale answers keep working', async () => {
   assert.equal((await search('jatiasih')).statusCode, 200);
   assert.equal(calls.search, 1);
-  for (let i = 0; i < config.PROVIDER_DAILY_BUDGET; i += 1) await consume(database, 'provider-hits', config.PROVIDER_DAILY_BUDGET, 86400, 7 * 3600);
+  const searchCap = Math.floor(config.PROVIDER_DAILY_BUDGET / 2);
+  for (let i = 0; i < searchCap; i += 1) await consume(database, 'provider-hits:search', searchCap, 86400, 7 * 3600);
   const fresh = await search('jatiasih');
   assert.equal(fresh.statusCode, 200);
   const blocked = await search('kata baru');
@@ -283,4 +284,19 @@ test('one client cannot search endlessly: 40 database-backed lookups per ten min
   assert.equal(blocked.statusCode, 429);
   assert.equal(blocked.json().error.code, 'RATE_LIMITED');
   assert.equal((await app.inject({ url: '/v1/shipping/destinations?search=jatiasih', remoteAddress: '10.99.0.3' })).statusCode, 200, 'another client is unaffected');
+});
+
+test('exhausting the search budget does not stop checkout rates, which have their own reserve', async () => {
+  const searchCap = Math.floor(config.PROVIDER_DAILY_BUDGET / 2);
+  for (let i = 0; i < searchCap + 5; i += 1) await consume(database, 'provider-hits:search', searchCap, 86400, 7 * 3600);
+  assert.equal((await search('kata baru')).json().error.code, 'SHIPPING_BUDGET');
+  const rates = await quote(cart());
+  assert.equal(rates.statusCode, 200, rates.body);
+  assert.equal(calls.calculate, 1, 'the provider is still called for rates');
+  const ratesCap = config.PROVIDER_DAILY_BUDGET - searchCap;
+  for (let i = 0; i < ratesCap; i += 1) await consume(database, 'provider-hits:rates', ratesCap, 86400, 7 * 3600);
+  await age(30);
+  const stale = await quote(cart());
+  assert.equal(stale.statusCode, 200);
+  assert.equal(stale.json().stale, true, 'once the rate reserve is spent, old rates are served marked stale');
 });

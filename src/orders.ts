@@ -24,6 +24,7 @@ const tokenHash = (request: FastifyRequest) => {
   return sha(token);
 };
 // Batas pesanan yang masih menunggu pembayaran (belum kedaluwarsa): mencegah bot menguras kode unik dan mengunci stok.
+const STALE_RATE_MAX_MS = 7 * 24 * 60 * 60 * 1000;
 const PENDING_LIMITS = { email: 3, whatsapp: 3, client: 5 };
 const tooMany = () => new HttpError(429, 'TOO_MANY_PENDING_ORDERS', 'Masih ada beberapa pesananmu yang menunggu pembayaran. Selesaikan atau tunggu batas bayarnya habis sebelum membuat pesanan baru.');
 const notFound = () => new HttpError(404, 'ORDER_NOT_FOUND', 'Pesanan tidak ditemukan atau aksesnya tidak sesuai.');
@@ -98,7 +99,11 @@ export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Dat
   const notify = async (event: OrderMailEvent, order: OrderDetail, request: FastifyRequest, database: Database) => {
     if (!deps.mailer) return;
     // Pembeli baru diberi email setelah ada bukti bayar: pesanan tanpa bukti tidak memicu email ke alamat yang diketik orang.
-    if (order.email && event !== 'created') await sendMail([order.email], buyerMail(event, order), request);
+    if (order.email && event !== 'created') {
+      // Satu alamat hanya boleh menerima beberapa email per hari dari toko, walau banyak pesanan memakai alamat itu.
+      const { allowed } = await consume(database, `mail-buyer:${sha(order.email.toLowerCase())}`, 12, 86400).catch(() => ({ allowed: false }));
+      if (allowed) await sendMail([order.email], buyerMail(event, order), request);
+    }
     if (event !== 'created' && event !== 'proof') return;
     // Batas email ke admin per jam supaya inbox tidak banjir saat ada serangan.
     const { allowed } = await consume(database, `mail-admin:${event}`, 30, 3600).catch(() => ({ allowed: false }));
@@ -146,7 +151,8 @@ export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Dat
     const destination = destinations[0]?.payload.find(item => item.id === input.address.destination.id);
     if (!destination) throw new HttpError(422, 'DESTINATION_REQUIRED', 'Lokasi pengiriman perlu diperbarui. Ubah alamat dan pilih kembali kecamatan dari hasil pencarian.');
     const quote = await deps.quoteRates({ destinationId: input.address.destination.id, items: input.items.map(item => ({ slug: item.slug, quantity: item.quantity })) });
-    if (quote.stale) throw new HttpError(503, 'SHIPPING_STALE', 'Tarif ekspedisi perlu diperbarui. Coba lagi sebentar.');
+    // Tarif lama yang masih muda boleh dipakai saat provider atau anggaran harian tidak tersedia; yang terlalu tua ditolak.
+    if (quote.stale && Date.now() - Date.parse(quote.updatedAt) > STALE_RATE_MAX_MS) throw new HttpError(503, 'SHIPPING_STALE', 'Tarif ekspedisi perlu diperbarui. Coba lagi sebentar.');
     const rate = quote.rates.find(item => item.courierCode === input.shipping.courierCode && item.service === input.shipping.service);
     if (!rate) throw new HttpError(422, 'SHIPPING_CHANGED', 'Layanan ekspedisi sudah berubah. Pilih ulang ekspedisi.');
 

@@ -8,7 +8,7 @@ export const orderCustomizationSchema = z.discriminatedUnion('kind', [
 export type OrderCustomization = z.infer<typeof orderCustomizationSchema>;
 const destinationSchema = z.object({ id: z.number().int().positive(), label: z.string().trim().min(1).max(300), province: z.string().max(100), city: z.string().max(100), district: z.string().max(100), subdistrict: z.string().max(100), zipCode: z.string().max(10) }).strict();
 export const createOrderSchema = z.object({
-  address: z.object({ name: z.string().trim().min(2).max(100), whatsapp: z.string().trim().regex(/^\+?[0-9]{9,15}$/), email: z.string().trim().toLowerCase().max(254).pipe(z.email()), street: z.string().trim().min(8).max(300), destination: destinationSchema,
+  address: z.object({ name: z.string().trim().min(2).max(100).regex(/^[\p{L}\p{M}0-9 .,'’-]+$/u), whatsapp: z.string().trim().regex(/^\+?[0-9]{9,15}$/), email: z.string().trim().toLowerCase().max(254).pipe(z.email()), street: z.string().trim().min(8).max(300), destination: destinationSchema,
     location: z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) }).strict().optional(),
   }).strict(),
   items: z.array(z.object({ slug: z.string().max(100).regex(/^[a-z0-9]+(-[a-z0-9]+)*$/), quantity: z.number().int().min(1).max(99), variantId: z.uuid().optional(), customization: orderCustomizationSchema.nullable().default(null) }).strict()).min(1).max(50),

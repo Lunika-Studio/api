@@ -62,7 +62,7 @@ before(async () => {
 });
 after(async()=>{await app.close();await pg.close();});
 beforeEach(async()=>{
-  await pg.exec("truncate public.orders cascade; truncate public.products cascade; truncate public.shipping_cache; truncate public.order_daily_sequences; update public.shop_settings set checkout_enabled = true;");
+  await pg.exec("truncate public.rate_limits; truncate public.orders cascade; truncate public.products cascade; truncate public.shipping_cache; truncate public.order_daily_sequences; update public.shop_settings set checkout_enabled = true;");
   await pg.query('insert into public.shipping_cache(key,payload) values ($1,$2::jsonb)', ['dest:gambir',JSON.stringify([input().address.destination])]);
   const {rows:f} = await pg.query<{id:string}>('select id from public.filaments where active limit 1'); filamentId=f[0].id;
   const {rows:p} = await pg.query<{id:string}>(`insert into public.products(name,slug,price,weight_gram,active,has_customization,customization) values ('Name','name-keychain',7000,100,true,true,'{"pricePerExtraCharacter":500}') returning id`);
@@ -300,4 +300,24 @@ test('the Turnstile verifier treats missing tokens, rejections and outages diffe
   assert.equal(await make(async()=>Response.json({success:false})).verify('t','1.2.3.4'),'failed');
   assert.equal(await make(async()=>new Response('x',{status:500})).verify('t','1.2.3.4'),'unavailable');
   assert.equal(await make(async()=>{throw new Error('offline');}).verify('t','1.2.3.4'),'unavailable');
+});
+
+test('names with markup or links are refused, ordinary names with accents and punctuation are accepted',async()=>{
+  for(const name of ['<b>klik</b>','http://jahat.example/x','Halo\nBaris baru','Beli: gratis!!! bit.ly/x']){
+    const body=input();body.address.name=name;assert.equal((await create(body).response).statusCode,400,name);
+  }
+  for(const name of ["Siti Nurhaliza","José O'Brien-Smith, Jr.","Ahmad Fauzi 2"]){
+    const body=input();body.address.name=name;body.address.email=`${randomUUID()}@example.test`;body.address.whatsapp=`0813${String(Math.floor(Math.random()*1e8)).padStart(8,'0')}`;
+    const r=await create(body).response;assert.equal(r.statusCode,201,`${name}: ${r.body}`);
+  }
+});
+test('one address receives a limited number of buyer emails per day',async()=>{
+  await pg.exec('truncate public.rate_limits');sent.length=0;
+  const c=create();const {order}=(await c.response).json();
+  await submit(order.number,c.token);
+  for(let i=0;i<14;i+=1) await consume(database,`mail-buyer:${(await import('node:crypto')).createHash('sha256').update('pembeli@example.test').digest('hex')}`,12,86400);
+  sent.length=0;
+  await transition(order.number,{status:'in_production'});
+  assert.equal(sent.filter(m=>m.to.includes('pembeli@example.test')).length,0,'over the daily limit the buyer email is skipped, the order still moves on');
+  assert.equal((await read(order.number,c.token)).json().order.status,'in_production');
 });

@@ -50,7 +50,12 @@ export function registerShippingRoutes(app: FastifyInstance, deps: {
       let pending = inflight.get(key);
       if (!pending) {
         // Anggaran harian (hari WIB) hanya dihitung untuk panggilan sungguhan ke provider, bukan untuk hasil cache.
-        const budget = await consume(database, 'provider-hits', deps.dailyBudget, 86400, 7 * 3600);
+        // Pencarian (terbuka untuk siapa saja) dan tarif checkout punya jatah sendiri, jadi pencarian acak tidak bisa menghabiskan jatah tarif.
+        const searching = key.startsWith('dest:');
+        const searchCap = Math.floor(deps.dailyBudget / 2);
+        const budget = searching
+          ? await consume(database, 'provider-hits:search', searchCap, 86400, 7 * 3600)
+          : await consume(database, 'provider-hits:rates', deps.dailyBudget - searchCap, 86400, 7 * 3600);
         if (!budget.allowed) {
           if (previous) return { ...previous, stale: true };
           throw new HttpError(503, 'SHIPPING_BUDGET', 'Pencarian dan hitung ongkir sedang dibatasi hari ini. Coba lagi besok atau hubungi toko.');
