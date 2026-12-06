@@ -10,6 +10,10 @@ const schema = z.object({
   SUPABASE_URL: z.preprocess(value => value === '' ? undefined : value, z.url().optional()),
   SUPABASE_SECRET_KEY: optionalValue,
   ADMIN_INVITE_REDIRECT_URL: z.preprocess(value => value === '' ? undefined : value, z.url().optional()),
+  // Ongkir (RajaOngkir/Komerce). Tanpa kunci atau asal, endpoint ongkir menjawab 503.
+  RAJAONGKIR_API_KEY: optionalValue,
+  SHIPPING_ORIGIN_ID: z.preprocess(value => value === '' ? undefined : value, z.coerce.number().int().positive().optional()),
+  SHIPPING_CACHE_HOURS: z.coerce.number().int().min(1).max(168).default(24),
 });
 export type Config = z.infer<typeof schema>;
 export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {

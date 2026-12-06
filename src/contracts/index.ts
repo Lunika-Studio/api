@@ -189,3 +189,28 @@ export const updatePhotoSchema = z.object({ alt: z.string().trim().max(200) }).s
 export const reorderPhotosSchema = z.object({ photoIds: z.array(z.uuid()).min(1).max(MAX_PRODUCT_PHOTOS) }).strict();
 export const photoParamsSchema = z.object({ id: z.uuid(), photoId: z.uuid() });
 export interface PhotoUploadTarget { path: string; token: string }
+
+// Minimal 4 huruf: setiap pencarian unik memakai satu hit dari kuota harian provider.
+export const shippingDestinationQuerySchema = z.object({ search: z.string().trim().min(4).max(60) });
+export const shippingRatesBodySchema = z.object({
+  destinationId: z.number().int().positive(),
+  items: z.array(z.object({ slug: z.string().trim().toLowerCase().max(100), quantity: z.number().int().min(1).max(99) }).strict()).min(1).max(50),
+}).strict();
+export type ShippingRatesInput = z.infer<typeof shippingRatesBodySchema>;
+export interface ShippingDestination { id: number; label: string; province: string; city: string; district: string; subdistrict: string; zipCode: string }
+export interface ShippingRate { courierCode: string; courierName: string; service: string; description: string; price: number; etd: string }
+export interface ShippingDestinationList { destinations: ShippingDestination[] }
+export interface ShippingRateList {
+  rates: ShippingRate[];
+  /** Berat tertagih (gram), dibulatkan ke atas per kilogram seperti kurir. */
+  weightGram: number;
+  /** Kapan tarif ini diambil dari provider. */
+  updatedAt: string;
+  /** Provider gagal dan tarif lama yang ditampilkan; harga bisa sudah berubah. */
+  stale: boolean;
+}
+
+export const shippingCourierParamsSchema = z.object({ code: z.string().trim().toLowerCase().regex(/^[a-z0-9]{2,20}$/) });
+export const updateShippingCourierSchema = z.object({ active: z.boolean() }).strict();
+export interface AdminShippingCourier { code: string; name: string; active: boolean }
+export interface AdminShippingCourierList { couriers: AdminShippingCourier[] }

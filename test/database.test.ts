@@ -17,12 +17,14 @@ before(async () => {
   await db.exec(await readFile(new URL('../supabase/migrations/202612050002_admin_roles.sql', import.meta.url), 'utf8'));
   await db.exec(await readFile(new URL('../supabase/migrations/202612060001_product_fields.sql', import.meta.url), 'utf8'));
   await db.exec(await readFile(new URL('../supabase/migrations/202612060002_filaments.sql', import.meta.url), 'utf8'));
+  await db.exec(await readFile(new URL('../supabase/migrations/202612060003_shipping_cache.sql', import.meta.url), 'utf8'));
+  await db.exec(await readFile(new URL('../supabase/migrations/202612060004_shipping_couriers.sql', import.meta.url), 'utf8'));
 });
 after(async () => { await db.close(); });
 
 test('business tables deny browser roles and all have RLS enabled', async () => {
   const { rows } = await db.query<{ tablename: string; rowsecurity: boolean }>("select tablename, rowsecurity from pg_tables where schemaname = 'public'");
-  assert.equal(rows.length, 11);
+  assert.equal(rows.length, 13);
   assert.ok(rows.every(row => row.rowsecurity));
   for (const role of ['anon', 'authenticated']) {
     const permissions = await db.query<{ readable: boolean; writable: boolean }>(`

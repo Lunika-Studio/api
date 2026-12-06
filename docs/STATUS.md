@@ -45,3 +45,20 @@ Product/category/variant management, media uploads, shop settings UI, product de
 
 - Admin: `GET/POST /v1/admin/products`, `GET/PATCH/DELETE /v1/admin/products/:id`; foto: `POST .../photos/upload-url` (token unggah Storage), `POST .../photos` (daftarkan file terunggah), `PATCH .../photos/:photoId` (alt), `PUT .../photos/order`, `DELETE .../photos/:photoId`. Maksimal 10 foto per produk; path foto hanya yang dibuat API untuk produk itu. Menghapus produk/foto juga menghapus file di Storage (gagal hapus file tidak menggagalkan permintaan).
 - Local: typecheck dan 66 tes lulus dengan Storage tiruan. NOT VERIFIED terhadap Supabase Storage sungguhan (upload bertanda tangan, `exists`, `remove`).
+
+## Ongkir (RajaOngkir/Komerce) dengan cache
+
+- `GET /v1/shipping/destinations?search=` (pencarian kecamatan/kota, cache 30 hari) dan `POST /v1/shipping/rates` (`destinationId` + `items[{slug, quantity}]`). Berat dihitung server dari `products.weight_gram` (produk tanpa berat ditolak 422 `WEIGHT_MISSING`), dibulatkan ke atas per kg; tarif di-cache di tabel `shipping_cache` per asal, tujuan, kelas kg, dan daftar kurir, disegarkan bila lebih tua dari `SHIPPING_CACHE_HOURS` (24); provider gagal memakai cache lama (`stale: true`), tanpa cache 503 `SHIPPING_UNAVAILABLE`; panggilan serempak untuk kunci yang sama digabung. Hasil kosong tidak disimpan.
+- Konfigurasi di `api/.env`: `RAJAONGKIR_API_KEY`, `SHIPPING_ORIGIN_ID` (ID lokasi asal dari pencarian tujuan), `SHIPPING_CACHE_HOURS`. Migrasi `202612060003_shipping_cache.sql` (belum dijalankan di database live saat catatan ini ditulis).
+- Local: typecheck dan 81 tes lulus dengan gateway tiruan dan `fetch` tiruan. NOT VERIFIED terhadap API RajaOngkir sungguhan: format `courier` dengan banyak kurir, nama layanan, kuota (Starter 100 hit per hari, gratis), dan syarat layanan soal menyimpan hasil.
+
+### Ongkir: uji dengan API RajaOngkir asli (kunci di `api/.env`)
+
+- Asal toko: ID 6546 (JATISARI, JATIASIH, BEKASI, JAWA BARAT, 17426), sudah diisi di `SHIPPING_ORIGIN_ID` lokal. Format beberapa kurir dipisah titik dua terbukti: satu hit `calculate/domestic-cost` untuk `jne:jnt:sicepat:anteraja:lion:ninja` mengembalikan 20 tarif (Ninja tidak muncul di rute uji). Respons memuat layanan kargo (JNE Trucking sampai Rp 550.000, AnterAja Cargo/Mini Cargo/Document, Lion BigPack, SiCepat Gokil) yang tidak cocok untuk paket kecil; `komerceShippingGateway` menyaringnya (tes 82 lulus), menyisakan 11 opsi untuk rute uji Bekasi → Jakarta Pusat 1 kg (Rp 7.100–60.000). Pencarian lokasi kini minimal 4 huruf (setiap pencarian unik = 1 hit).
+- Pemakaian kuota saat uji: 4 hit (2 pencarian, 2 hitung ongkir) dari 100 per hari. NOT VERIFIED: alur penuh `/v1/shipping/*` terhadap database live (migrasi `202612060003` belum dijalankan, dan produk belum punya berat), dan perilaku saat kuota 100 hit habis.
+
+### Ekspedisi diatur dari dashboard
+
+- Daftar kurir pindah dari env ke tabel `shipping_couriers` (migrasi `202612060004_shipping_couriers.sql`, belum dijalankan di database live): 13 kode dari halaman "Courier Availability" RajaOngkir plus `anteraja` (tidak ada di daftar itu tetapi terbukti menjawab di API). Aktif sejak awal: jne, jnt, sicepat, anteraja, lion, ninja; sisanya mati, Sentral Cargo (kargo besar) sengaja mati. Env `SHIPPING_COURIERS` dihapus.
+- Admin: `GET /v1/admin/shipping/couriers` dan `PATCH /v1/admin/shipping/couriers/:code` (`{ active }`). `POST /v1/shipping/rates` membaca kurir aktif tiap permintaan dan memakainya sebagai bagian kunci cache, jadi perubahan langsung berlaku; tanpa kurir aktif jawabannya 503 `NO_COURIER_ENABLED`.
+- Local: typecheck dan 88 tes lulus. NOT VERIFIED terhadap database live.

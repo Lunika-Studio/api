@@ -17,10 +17,13 @@ import { registerCategoryRoutes } from './admin-categories.js';
 import { registerAdminProductRoutes } from './admin-products.js';
 import { registerProductPhotoRoutes } from './admin-product-photos.js';
 import { supabaseStorageGateway, type StorageGateway } from './storage-gateway.js';
+import { komerceShippingGateway, type ShippingGateway } from './shipping-gateway.js';
+import { registerShippingRoutes } from './shipping.js';
+import { registerAdminShippingRoutes } from './admin-shipping.js';
 import { registerFilamentRoutes } from './filaments.js';
 import { availabilitySql, publicProductUrl, registerProductRoutes } from './products.js';
 
-export async function buildApp(config: Config, options: { database?: Database; auth?: AuthGateway; storage?: StorageGateway; logger?: boolean; factory?: typeof Fastify } = {}) {
+export async function buildApp(config: Config, options: { database?: Database; auth?: AuthGateway; storage?: StorageGateway; shipping?: ShippingGateway; logger?: boolean; factory?: typeof Fastify } = {}) {
   const app = (options.factory ?? Fastify)({
     logger: options.logger === false ? false : {
       level: 'info',
@@ -36,6 +39,7 @@ export async function buildApp(config: Config, options: { database?: Database; a
     ? createClient(config.SUPABASE_URL, config.SUPABASE_SECRET_KEY, { auth: { persistSession: false, autoRefreshToken: false } }) : null;
   const auth = options.auth ?? (supabase ? supabaseAuthGateway(supabase) : undefined);
   const storage = options.storage ?? (supabase ? supabaseStorageGateway(supabase) : undefined);
+  const shipping = options.shipping ?? (config.RAJAONGKIR_API_KEY ? komerceShippingGateway(config.RAJAONGKIR_API_KEY) : undefined);
 
   await app.register(cors, { origin: config.CORS_ORIGINS.split(',').map(origin => origin.trim()).filter(Boolean), methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'], allowedHeaders: ['Content-Type', 'Authorization', 'X-Order-Token', 'Idempotency-Key'] });
   await app.register(helmet);
@@ -99,6 +103,8 @@ export async function buildApp(config: Config, options: { database?: Database; a
   registerAdminRoutes(app, { database, auth, inviteRedirectUrl: config.ADMIN_INVITE_REDIRECT_URL });
   registerCategoryRoutes(app, { database, auth });
   registerFilamentRoutes(app, { database, auth });
+  registerAdminShippingRoutes(app, { database, auth });
+  registerShippingRoutes(app, { database, gateway: shipping, originId: config.SHIPPING_ORIGIN_ID, cacheMs: config.SHIPPING_CACHE_HOURS * 60 * 60 * 1000 });
   registerAdminProductRoutes(app, { database, auth, storage, supabaseUrl: config.SUPABASE_URL });
   registerProductPhotoRoutes(app, { database, auth, storage, supabaseUrl: config.SUPABASE_URL });
   registerProductRoutes(app, { database, supabaseUrl: config.SUPABASE_URL });
