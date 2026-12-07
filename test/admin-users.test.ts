@@ -17,6 +17,7 @@ const database: Database = {
 // token === user id, so each test can act as any seeded user.
 const deleted: string[] = [];
 let inviteFailure: AuthGatewayError | null = null;
+const invitesSent: string[] = [];
 const auth: AuthGateway = {
   async verifyToken(token) {
     const { rows } = await pglite.query<{ id: string; email: string }>('select id, email from auth.users where id::text = $1', [token]);
@@ -24,7 +25,9 @@ const auth: AuthGateway = {
   },
   async inviteByEmail(email) {
     if (inviteFailure) throw inviteFailure;
-    const { rows } = await pglite.query<{ id: string }>('insert into auth.users (id, email) values ($1, $2) returning id', [randomUUID(), email]);
+    invitesSent.push(email);
+    // Akun yang belum dikonfirmasi diundang ulang tanpa membuat akun baru (seperti Supabase).
+    const { rows } = await pglite.query<{ id: string }>('insert into auth.users (id, email) values ($1, $2) on conflict (email) do update set email = excluded.email returning id', [randomUUID(), email]);
     return { id: rows[0].id, email };
   },
   async deleteUser(id) {
@@ -166,4 +169,29 @@ test('invites are rate limited per address', async () => {
     statuses.push((await app.inject({ method: 'POST', url: '/v1/admin/users', remoteAddress: '192.0.2.10', headers: as(owner), payload: { email: `limit${index}@lunika.test` } })).statusCode);
   }
   assert.deepEqual(statuses, [...Array(10).fill(201), 429]);
+});
+
+test('owner can resend the invite to a pending admin; active admins, unknown ids and regular admins cannot', async () => {
+  const created = await app.inject({ ...invite(), headers: as(owner), payload: { email: 'pending@lunika.test' } });
+  const { id } = created.json().user;
+  invitesSent.length = 0;
+  const resend = (userId: string, as_ = owner) => app.inject({ method: 'POST', url: `/v1/admin/users/${userId}/resend-invite`, headers: as(as_), remoteAddress: `10.1.${Math.floor(++address / 250)}.${address % 250 + 1}` });
+
+  const ok = await resend(id);
+  assert.equal(ok.statusCode, 200);
+  assert.deepEqual(invitesSent, ['pending@lunika.test']);
+  const list = (await app.inject({ method: 'GET', url: '/v1/admin/users', headers: as(owner) })).json().users;
+  assert.equal(list.find((user: { email: string }) => user.email === 'pending@lunika.test').id, id, 'resending keeps the same admin row');
+
+  assert.equal((await resend(id, admin)).statusCode, 403);
+  const active = await resend(admin);
+  assert.equal(active.statusCode, 409);
+  assert.equal(active.json().error.code, 'NOT_INVITED');
+  assert.equal((await resend(randomUUID())).statusCode, 404);
+  assert.equal(invitesSent.length, 1, 'only the valid resend sent an email');
+
+  inviteFailure = new AuthGatewayError('rate_limited');
+  const limited = await resend(id);
+  assert.equal(limited.statusCode, 429);
+  inviteFailure = null;
 });
