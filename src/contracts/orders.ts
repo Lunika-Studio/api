@@ -1,11 +1,14 @@
 import { z } from 'zod';
 
 const filamentId = z.uuid();
+const hexColor = z.string().regex(/^#[0-9a-f]{6}$/);
 /** Panjang maksimal data URL snapshot desain (sekitar 150 KB gambar). */
 export const MAX_PREVIEW_DATA_URL = 210_000;
 export const orderCustomizationSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('clicker'), text: z.string().trim().min(1).max(10).regex(/^[A-Z0-9]+$/), keyFilamentId: filamentId, housingFilamentId: filamentId, letterFilamentId: filamentId }).strict(),
   z.object({ kind: z.literal('name'), text: z.string().trim().min(1).max(12).regex(/^[A-Za-z0-9]+(?: [A-Za-z0-9]+)*$/), fontKey: z.enum(['fredoka', 'pacifico', 'lobster', 'anton', 'bangers']), bodyFilamentId: filamentId, fontFilamentId: filamentId }).strict(),
+  // Character Keychain: karakter menentukan warna rumah, keycap, dan huruf (bukan filament), jadi warnanya ikut dikirim untuk catatan produksi.
+  z.object({ kind: z.literal('character'), text: z.string().trim().min(1).max(7).regex(/^[A-Z0-9]+$/), characterKey: z.string().regex(/^[a-z0-9-]{1,24}$/), characterLabel: z.string().trim().min(1).max(40).regex(/^[\p{L}\p{M}0-9 -]+$/u), colors: z.object({ house: hexColor, keycap: hexColor, letter: hexColor }).strict() }).strict(),
 ]);
 export type OrderCustomization = z.infer<typeof orderCustomizationSchema>;
 const destinationSchema = z.object({ id: z.number().int().positive(), label: z.string().trim().min(1).max(300), province: z.string().max(100), city: z.string().max(100), district: z.string().max(100), subdistrict: z.string().max(100), zipCode: z.string().max(10) }).strict();

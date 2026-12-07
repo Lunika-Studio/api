@@ -15,7 +15,7 @@ export function priceOrderItem(product: OrderProduct, customization: OrderCustom
     return { unitPrice, summary, options };
   }
   if (!customization) throw new HttpError(422, 'CUSTOMIZATION_REQUIRED', 'Desain di keranjang belum lengkap. Hapus barang lama lalu tambahkan ulang dari halaman produk.');
-  const expectedSlug = customization.kind === 'clicker' ? 'clicker-keychain' : 'name-keychain';
+  const expectedSlug = { clicker: 'clicker-keychain', name: 'name-keychain', character: 'character-keychain' }[customization.kind];
   if (product.slug !== expectedSlug) throw new HttpError(422, 'INVALID_CUSTOMIZATION', 'Jenis desain tidak sesuai produk.');
   const color = (label: string, id: string) => {
     const filament = filaments.get(id);
@@ -26,6 +26,11 @@ export function priceOrderItem(product: OrderProduct, customization: OrderCustom
     color('Warna keycap', customization.keyFilamentId);
     color('Warna rumah', customization.housingFilamentId);
     color('Warna huruf', customization.letterFilamentId);
+  } else if (customization.kind === 'character') {
+    options.push({ label: 'Karakter', value: customization.characterLabel });
+    options.push({ label: 'Warna rumah', value: customization.colors.house, color: customization.colors.house });
+    options.push({ label: 'Warna keycap', value: customization.colors.keycap, color: customization.colors.keycap });
+    options.push({ label: 'Warna huruf', value: customization.colors.letter, color: customization.colors.letter });
   } else {
     options.push({ label: 'Font', value: fontLabels[customization.fontKey] });
     color('Warna badan', customization.bodyFilamentId);
