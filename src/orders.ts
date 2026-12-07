@@ -1,4 +1,4 @@
-import { createHash, randomInt, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Database, Queryable } from './database.js';
@@ -16,6 +16,7 @@ import { consume } from './abuse.js';
 import type { CaptchaVerifier } from './captcha.js';
 import { ORDER_PREVIEW_BUCKET, PAYMENT_PROOF_BUCKET, StorageGatewayError, type StorageGateway } from './storage-gateway.js';
 
+const MAX_ACCESS_TOKENS = 20;
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 const iso = (value: string | Date) => new Date(value).toISOString();
 const limits = (max: number) => ({ config: { rateLimit: { max, timeWindow: '1 minute' } } });
@@ -99,13 +100,24 @@ export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Dat
       request.log.warn({ requestId: request.id }, 'Order email was not sent');
     }
   };
+  // Token akses tambahan untuk satu tautan (email ke pembeli, tombol admin). Hanya hash yang disimpan; yang lama dipangkas supaya tidak menumpuk.
+  const issueAccessToken = async (database: Database, number: string) => {
+    const { rows } = await database.query<{ id: string }>('select id from public.orders where order_number = $1', [number]);
+    if (!rows[0]) throw notFound();
+    const token = randomBytes(32).toString('hex');
+    await database.transaction(async tx => {
+      await tx.query('insert into public.order_access_tokens (token_hash, order_id) values ($1, $2)', [sha(token), rows[0].id]);
+      await tx.query('delete from public.order_access_tokens where order_id = $1 and token_hash not in (select token_hash from public.order_access_tokens where order_id = $1 order by created_at desc limit $2)', [rows[0].id, MAX_ACCESS_TOKENS]);
+    });
+    return token;
+  };
   const notify = async (event: OrderMailEvent, order: OrderDetail, request: FastifyRequest, database: Database) => {
     if (!deps.mailer) return;
     // Pembeli baru diberi email setelah ada bukti bayar: pesanan tanpa bukti tidak memicu email ke alamat yang diketik orang.
     if (order.email && event !== 'created') {
       // Satu alamat hanya boleh menerima beberapa email per hari dari toko, walau banyak pesanan memakai alamat itu.
       const { allowed } = await consume(database, `mail-buyer:${sha(order.email.toLowerCase())}`, 12, 86400).catch(() => ({ allowed: false }));
-      if (allowed) await sendMail([order.email], buyerMail(event, order, deps.emailLinks), request);
+      if (allowed) await sendMail([order.email], buyerMail(event, order, deps.emailLinks, await issueAccessToken(database, order.number).catch(() => undefined)), request);
     }
     if (event !== 'created' && event !== 'proof') return;
     // Batas email ke admin per jam supaya inbox tidak banjir saat ada serangan.
@@ -113,7 +125,7 @@ export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Dat
     if (allowed) await sendMail(await adminEmails(database).catch(() => []), adminMail(event, order, deps.emailLinks), request);
   };
   const access = async (tx: Queryable, number: string, hash: string) => {
-    const { rows } = await tx.query<OrderRow>('select * from public.orders where order_number = $1 and token_hash = $2 for update', [number, hash]);
+    const { rows } = await tx.query<OrderRow>('select * from public.orders where order_number = $1 and (token_hash = $2 or exists (select 1 from public.order_access_tokens t where t.order_id = orders.id and t.token_hash = $2)) for update', [number, hash]);
     if (!rows[0]) throw notFound();
     return rows[0];
   };
@@ -338,7 +350,7 @@ export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Dat
     const { number } = orderNumberSchema.parse(request.params);
     const hash = tokenHash(request);
     const { rows } = await db().query<{ storage_path: string }>(`select p.storage_path from public.payment_proofs p join public.orders o on o.id = p.order_id
-      where o.order_number = $1 and o.token_hash = $2 order by p.created_at desc limit 1`, [number, hash]);
+      where o.order_number = $1 and (o.token_hash = $2 or exists (select 1 from public.order_access_tokens t where t.order_id = o.id and t.token_hash = $2)) order by p.created_at desc limit 1`, [number, hash]);
     if (!rows[0]) throw new HttpError(404, 'PROOF_NOT_FOUND', 'Bukti bayar belum ada untuk pesanan ini.');
     return guarded(async () => ({ url: await storage().createReadUrl(rows[0].storage_path, PAYMENT_PROOF_BUCKET, 300) }));
   });
@@ -359,6 +371,13 @@ export function registerOrderRoutes(app: FastifyInstance, deps: { database?: Dat
       if (!rows[0]) throw notFound();
       return { order: await detail(tx, rows[0], true) };
     });
+  });
+  // Tautan pesanan pembeli untuk admin: token baru khusus tautan ini, bisa dibuka sendiri atau dikirim ke pembeli (mis. lewat WhatsApp). Token pembeli yang lama tetap berlaku.
+  app.post('/v1/admin/orders/:number/access-link', limits(30), async request => {
+    const actor = await requireAdmin(request);
+    const { number } = orderNumberSchema.parse(request.params);
+    const token = await issueAccessToken(actor.database, number);
+    return { url: `${deps.emailLinks.store}/pesanan/${number}#${token}` };
   });
   app.get('/v1/admin/orders/:number/payment-proof', async request => {
     const actor = await requireAdmin(request);
