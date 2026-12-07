@@ -44,12 +44,14 @@ const build = (subject: string, content: EmailContent, links: EmailLinks): Mail 
   html: renderEmail(content, links),
 });
 
-/** Email untuk pembeli. Hanya nomor pesanan; tautan berisi token akses tidak pernah dikirim lewat email. */
-export function buyerMail(event: BuyerMailEvent, order: OrderDetail, links: EmailLinks): Mail {
+/** Email untuk pembeli. `token` = token akses baru khusus tautan di email ini (bukan token bawaan checkout, yang tidak pernah dikirim); dengan itu tombol membuka pesanan di perangkat mana pun. */
+export function buyerMail(event: BuyerMailEvent, order: OrderDetail, links: EmailLinks, token?: string): Mail {
   const hello = `Halo ${order.customerName},`;
   const ref: [string, string] = ['Nomor pesanan', order.number];
-  const view = { label: 'Lihat pesanan', url: `${links.store}/pesanan/${order.number}` };
-  const sameDevice = 'Tombol hanya terbuka di browser dan perangkat yang kamu pakai untuk memesan.';
+  const view = { label: 'Lihat pesanan', url: `${links.store}/pesanan/${order.number}${token ? `#${token}` : ''}` };
+  const sameDevice = token
+    ? 'Tombol ini membuka pesananmu di perangkat mana pun. Tautannya pribadi: jangan dibagikan ke orang lain.'
+    : 'Tombol hanya terbuka di browser dan perangkat yang kamu pakai untuk memesan.';
   if (event === 'proof') {
     return build(`Pesanan ${order.number} diterima, pembayaran diperiksa`, {
       preheader: 'Bukti pembayaranmu sudah kami terima dan sedang diperiksa admin.',

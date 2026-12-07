@@ -218,7 +218,12 @@ test('emails go to the buyer on each status change and to admins on new orders a
   await submit(order.number,c.token);
   assert.deepEqual(sent.map(m=>m.to),[['pembeli@example.test'],['admin@example.test']]);
   assert.match(sent[0].subject,new RegExp(order.number));assert.ok(sent[0].text.includes('Rp 26.'));
-  assert.ok(!sent[0].text.includes(c.token),'token must never be emailed');
+  assert.ok(!sent[0].text.includes(c.token),'the checkout token itself must never be emailed');
+  const linked=/\/pesanan\/(LN\d+)#([a-f0-9]{64})/.exec(sent[0].text);
+  assert.ok(linked&&linked[1]===order.number&&linked[2]!==c.token,'the email link carries a fresh token');
+  assert.equal((await read(order.number,linked![2])).statusCode,200,'the emailed token opens the order from any device');
+  assert.equal((await read(order.number,'f'.repeat(64))).statusCode,404);
+  assert.equal((await read(order.number,linked![2].replace(/^./,ch=>ch==='a'?'b':'a'))).statusCode,404);
   sent.length=0;
   await transition(order.number,{status:'in_production'});
   await transition(order.number,{status:'shipped',trackingNumber:'RESI123'});
@@ -338,7 +343,7 @@ test('simultaneous orders cannot slip past the pending cap for one email',async(
   assert.equal(Number((await pg.query<{count:string}>("select count(*) from public.orders where lower(email)=$1 and status='awaiting_payment'",[email])).rows[0].count),3);
 });
 
-test('emails come as branded HTML with a plain-text twin, escape buyer text, and never carry the access token',async()=>{
+test('emails come as branded HTML with a plain-text twin, escape buyer text, and carry only a fresh link token (never the checkout token)',async()=>{
   sent.length=0;
   const body=input();body.address.name="Siti O'Brien";
   const c=create(body);const {order}=(await c.response).json();
@@ -348,11 +353,27 @@ test('emails come as branded HTML with a plain-text twin, escape buyer text, and
   for(const mail of [toAdmin,toBuyer]){
     assert.ok(mail.html?.startsWith('<!doctype html>'),'html body present');
     assert.ok(mail.html!.includes(order.number)&&mail.text.includes(order.number));
-    assert.ok(!mail.html!.includes(c.token)&&!mail.text.includes(c.token),'token never emailed');
+    assert.ok(!mail.html!.includes(c.token)&&!mail.text.includes(c.token),'checkout token never emailed');
     assert.ok(mail.html!.includes('O&#39;Brien')||!mail.html!.includes('Siti'),'apostrophe is escaped');
   }
   assert.match(toAdmin.html!,/href="https:\/\/dev-dashboard\.lunikastudio\.com\/pesanan\/LN/);
-  assert.match(toBuyer.html!,/href="https:\/\/dev\.lunikastudio\.com\/pesanan\/LN/);
+  assert.match(toBuyer.html!,/href="https:\/\/dev\.lunikastudio\.com\/pesanan\/LN[0-9]+#[a-f0-9]{64}"/);
+  assert.ok(!/#[a-f0-9]{64}/.test(toAdmin.html!),'admin emails never carry a buyer token');
+});
+
+test('admin can mint a customer order link; it works from any device and leaves the buyer token valid',async()=>{
+  const c=create();const {order}=(await c.response).json();
+  const noAuth=await app.inject({method:'POST',url:`/v1/admin/orders/${order.number}/access-link`,remoteAddress:ip()});
+  assert.equal(noAuth.statusCode,401);
+  const res=await app.inject({method:'POST',url:`/v1/admin/orders/${order.number}/access-link`,headers:{authorization:'Bearer admin'},remoteAddress:ip()});
+  assert.equal(res.statusCode,200);
+  const match=/\/pesanan\/(LN\d+)#([a-f0-9]{64})$/.exec(res.json().url);
+  assert.ok(match&&match[1]===order.number);
+  assert.equal((await read(order.number,match![2])).statusCode,200);
+  assert.equal((await read(order.number,c.token)).statusCode,200,'the original buyer token still works');
+  const other=create();await other.response;
+  assert.equal((await read((await app.inject({url:'/v1/admin/orders',headers:{authorization:'Bearer admin'},remoteAddress:ip()})).json().orders[0].number,match![2])).statusCode,404,'a link token only opens its own order');
+  assert.equal((await app.inject({method:'POST',url:'/v1/admin/orders/LN000000000000/access-link',headers:{authorization:'Bearer admin'},remoteAddress:ip()})).statusCode,404);
 });
 test('email builders escape markup in every buyer-controlled field',()=>{
   const links={store:'https://s.example',dashboard:'https://d.example',logo:'https://s.example/logo.png'};
