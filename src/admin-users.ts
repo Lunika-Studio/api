@@ -73,6 +73,24 @@ export function registerAdminRoutes(app: FastifyInstance, deps: { database?: Dat
     return { user, emailSent };
   });
 
+  // Kirim ulang undangan untuk admin yang belum membuka link-nya (link lama kedaluwarsa atau email tidak sampai). Hanya status "diundang"; akun aktif tidak diundang ulang.
+  app.post('/v1/admin/users/:id/resend-invite', { config: { rateLimit: { max: 10, timeWindow: '1 hour' } } }, async (request): Promise<{ emailSent: true }> => {
+    const actor = await requireAdmin(request, 'owner');
+    const { id } = adminUserParamsSchema.parse(request.params);
+    if (!deps.inviteRedirectUrl) throw new HttpError(503, 'INVITE_UNAVAILABLE', 'Undangan admin belum dikonfigurasi di server.');
+    const target = await findAdminUser(actor.database, id);
+    if (!target) throw new HttpError(404, 'ADMIN_NOT_FOUND', 'Admin tidak ditemukan. Muat ulang daftar.');
+    if (target.status !== 'invited' || !target.email) throw new HttpError(409, 'NOT_INVITED', 'Admin ini sudah aktif, undangan tidak perlu dikirim ulang.');
+    try {
+      await actor.auth.inviteByEmail(target.email, deps.inviteRedirectUrl);
+    } catch (error) {
+      if (error instanceof AuthGatewayError && error.reason === 'rate_limited') throw new HttpError(429, 'EMAIL_RATE_LIMITED', 'Batas kirim email Supabase tercapai. Coba lagi nanti.');
+      if (error instanceof AuthGatewayError && error.reason === 'email_exists') throw new HttpError(409, 'NOT_INVITED', 'Admin ini sudah aktif, undangan tidak perlu dikirim ulang.');
+      throw new HttpError(502, 'INVITE_FAILED', 'Undangan belum bisa dikirim. Periksa pengaturan email Supabase.');
+    }
+    return { emailSent: true };
+  });
+
   app.delete('/v1/admin/users/:id', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (request, reply) => {
     const actor = await requireAdmin(request, 'owner');
     const { id } = adminUserParamsSchema.parse(request.params);
