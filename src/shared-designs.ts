@@ -10,8 +10,8 @@ const ID_ALPHABET = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const newId = () => Array.from({ length: 8 }, () => ID_ALPHABET[randomInt(ID_ALPHABET.length)]).join('');
 const idSchema = z.string().regex(/^[A-Za-z0-9]{8}$/);
 
-// Kunci desain yang dikenal toko (teks, font, warna, ukuran). Nilainya hanya diputar ulang di toko, yang membersihkannya lagi.
-const DESIGN_KEYS = ['t', 'f', 'b', 'c', 'z', 'k', 'h', 'l'];
+// Kunci desain yang dikenal toko (teks, font, warna, ukuran, karakter). Nilainya hanya diputar ulang di toko, yang membersihkannya lagi.
+const DESIGN_KEYS = ['t', 'f', 'b', 'c', 'z', 'k', 'h', 'l', 'ch'];
 const designSchema = z.record(z.string(), z.string().max(60).regex(/^[A-Za-z0-9 -]+$/))
   .refine(design => Object.keys(design).every(key => DESIGN_KEYS.includes(key)) && typeof design.t === 'string' && design.t.trim().length > 0, 'Desain tidak valid.');
 const createSchema = z.object({
