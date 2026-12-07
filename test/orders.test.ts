@@ -593,3 +593,23 @@ test('shared designs are limited per client and cleaned up after 30 days by the 
   assert.equal((await pg.query('select 1 from public.shared_designs where id = $1',[id])).rows.length,0);
   assert.equal(files.has(path),false);
 });
+
+test('character keychain orders are priced on the server, keep the character and its colors, and need the matching product',async()=>{
+  await pg.query(`insert into public.products(name,slug,price,weight_gram,active,has_customization,customization) values ('Character','character-keychain',20000,100,true,true,'{"pricePerExtraCharacter":5000}')`);
+  const customization={kind:'character',text:'LUNIKA',characterKey:'kucing',characterLabel:'Kucing',colors:{house:'#1fb5c4',keycap:'#ffe3c2',letter:'#f2994a'}};
+  const body=input();body.items=[{slug:'character-keychain',quantity:1,customization}] as never;body.expectedTotal=55000;
+  const response=await create(body).response;assert.equal(response.statusCode,201,response.body);
+  const {order}=response.json();
+  assert.equal(order.subtotal,45000,'20.000 + 5 extra characters x 5.000, computed by the server');
+  const item=order.items[0];
+  assert.equal(item.summary,'Teks: LUNIKA');
+  assert.deepEqual(item.options.map((option:{label:string;value:string})=>[option.label,option.value]),[['Karakter','Kucing'],['Warna rumah','#1fb5c4'],['Warna keycap','#ffe3c2'],['Warna huruf','#f2994a']]);
+  assert.equal(item.customization.characterKey,'kucing');
+
+  const wrongProduct=input();wrongProduct.items=[{slug:'name-keychain',quantity:1,customization}] as never;
+  assert.equal((await create(wrongProduct).response).statusCode,422,'a character design cannot be ordered on another product');
+  for(const bad of [{...customization,text:'ABCDEFGH'},{...customization,characterKey:'Kucing!'},{...customization,colors:{...customization.colors,house:'red'}},{...customization,colors:{...customization.colors,extra:'#000000'}},{...customization,characterLabel:'<b>'}]){
+    const bodyBad=input();bodyBad.items=[{slug:'character-keychain',quantity:1,customization:bad}] as never;
+    assert.equal((await create(bodyBad).response).statusCode,400,JSON.stringify(bad));
+  }
+});
