@@ -457,7 +457,7 @@ test('maintenance job expires overdue orders and purges old rate limit counters'
   try {
     const response=await job(jobs,'maintenance',SECRET);
     assert.equal(response.statusCode,200,response.body);
-    assert.deepEqual(response.json(),{ok:true,purgedRateLimits:1});
+    assert.deepEqual(response.json(),{ok:true,purgedRateLimits:1,purgedSharedDesigns:0});
   } finally { await jobs.close(); }
   assert.equal((await pg.query<{status:string}>('select status from public.orders where order_number = $1',[order.number])).rows[0].status,'expired');
   assert.deepEqual((await pg.query<{key:string}>("select key from public.rate_limits where key in ('old','fresh')")).rows.map(row=>row.key),['fresh']);
@@ -522,4 +522,53 @@ test('new orders use the configured payment window and unique code range',async(
   const { rows } = await pg.query<{ expires_at: Date; created_at: Date }>('select expires_at, created_at from public.orders where order_number = $1',[narrow.number]);
   assert.ok(Math.abs(rows[0].expires_at.getTime()-rows[0].created_at.getTime()-1800000)<1000);
   await pg.exec('update public.shop_settings set payment_window_minutes = 60, unique_code_max = 99');
+});
+
+const SHARE_PNG = `data:image/png;base64,${Buffer.concat([Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]),Buffer.alloc(40,1)]).toString('base64')}`;
+const share = (payload: object, remoteAddress = ip()) => app.inject({method:'POST',url:'/v1/shared-designs',payload,remoteAddress});
+test('shared designs store a design with its image and are read back by short id',async()=>{
+  const before=uploads.length;
+  const created=await share({productSlug:'name-keychain',design:{t:'Budi',f:'anton',z:'37x20x4'},image:SHARE_PNG});
+  assert.equal(created.statusCode,200,created.body);
+  const {id,imageUrl}=created.json();
+  assert.match(id,/^[A-Za-z0-9]{8}$/);
+  assert.equal(uploads.length,before+1);
+  assert.equal(uploads[before].bucket,'share-previews');
+  assert.match(imageUrl,/^https:\/\/example\.supabase\.co\/storage\/v1\/object\/public\/share-previews\/\d{4}-\d{2}\/.+\.png$/);
+  const read=await app.inject({url:`/v1/shared-designs/${id}`,remoteAddress:ip()});
+  assert.equal(read.statusCode,200);
+  assert.deepEqual(read.json(),{id,productSlug:'name-keychain',design:{t:'Budi',f:'anton',z:'37x20x4'},imageUrl});
+  assert.equal((await app.inject({url:'/v1/shared-designs/nope',remoteAddress:ip()})).statusCode,404);
+  assert.equal((await app.inject({url:'/v1/shared-designs/AAAAAAAA',remoteAddress:ip()})).statusCode,404);
+});
+test('shared designs reject unknown products, unknown keys and fake images without failing the link',async()=>{
+  assert.equal((await share({productSlug:'tidak-ada',design:{t:'Budi'}})).statusCode,404);
+  assert.equal((await share({productSlug:'name-keychain',design:{t:'Budi',x:'1'}})).statusCode,400);
+  assert.equal((await share({productSlug:'name-keychain',design:{t:'<b>'}})).statusCode,400);
+  assert.equal((await share({productSlug:'name-keychain',design:{f:'anton'}})).statusCode,400);
+  const before=uploads.length;
+  const fake=await share({productSlug:'name-keychain',design:{t:'Budi'},image:`data:image/png;base64,${Buffer.from('bukan gambar sama sekali').toString('base64')}`});
+  assert.equal(fake.statusCode,200);
+  assert.equal(fake.json().imageUrl,null);
+  uploadFails=true;
+  try { assert.equal((await share({productSlug:'name-keychain',design:{t:'Budi'},image:SHARE_PNG})).json().imageUrl,null); } finally { uploadFails=false; }
+  assert.equal(uploads.length,before);
+});
+test('shared designs are limited per client and cleaned up after 30 days by the maintenance job',async()=>{
+  const client=ip();
+  let last=0;
+  for (let i=0;i<41;i+=1) last=(await share({productSlug:'name-keychain',design:{t:'Budi'}},client)).statusCode;
+  assert.equal(last,429);
+  const {id}=(await share({productSlug:'name-keychain',design:{t:'Lama'},image:SHARE_PNG})).json();
+  const path=(await pg.query<{image_path:string}>('select image_path from public.shared_designs where id = $1',[id])).rows[0].image_path;
+  files.set(path,100);
+  await pg.query("update public.shared_designs set created_at = now() - interval '31 days' where id = $1",[id]);
+  const jobs=await jobsApp();
+  try {
+    const response=await job(jobs,'maintenance',SECRET);
+    assert.equal(response.statusCode,200,response.body);
+    assert.equal(response.json().purgedSharedDesigns,1);
+  } finally { await jobs.close(); }
+  assert.equal((await pg.query('select 1 from public.shared_designs where id = $1',[id])).rows.length,0);
+  assert.equal(files.has(path),false);
 });
