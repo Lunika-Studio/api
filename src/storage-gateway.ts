@@ -3,7 +3,8 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 export const PRODUCT_BUCKET = 'products';
 export const PAYMENT_PROOF_BUCKET = 'payment-proofs';
 export const ORDER_PREVIEW_BUCKET = 'order-previews';
-export type StorageBucket = typeof PRODUCT_BUCKET | typeof PAYMENT_PROOF_BUCKET | typeof ORDER_PREVIEW_BUCKET;
+export const SHARE_PREVIEW_BUCKET = 'share-previews';
+export type StorageBucket = typeof PRODUCT_BUCKET | typeof PAYMENT_PROOF_BUCKET | typeof ORDER_PREVIEW_BUCKET | typeof SHARE_PREVIEW_BUCKET;
 
 /** Supabase Storage calls the API needs, kept behind an interface so tests never reach the network. */
 export interface StorageGateway {
